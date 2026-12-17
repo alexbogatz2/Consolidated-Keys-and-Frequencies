@@ -1,0 +1,72 @@
+{
+  "name": "consolidated-keys-and-frequencies",
+  "productName": "Consolidated Keys & Frequencies",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Live key, chord and tempo visualizer for the CKF sound system",
+  "author": "CKF",
+  "main": "desktop/main.cjs",
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test desktop/*.test.cjs",
+    "dist:win": "electron-builder --win msi --x64",
+    "dist:zip": "electron-builder --win zip --x64",
+    "smoke": "electron desktop/smoke.cjs"
+  },
+  "devDependencies": {
+    "electron": "42.11.16",
+    "electron-builder": "26.18.0"
+  },
+  "build": {
+    "appId": "com.ckf.keysandfrequencies",
+    "productName": "Consolidated Keys & Frequencies",
+    "executableName": "Consolidated-Keys-and-Frequencies",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "desktop/**/*",
+      "!desktop/*.test.cjs",
+      "!desktop/smoke.cjs",
+      "app/**/*",
+      "package.json"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "msi",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "zip",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "artifactName": "Consolidated-Keys-and-Frequencies-${version}-${arch}.${ext}",
+      "icon": "desktop/app-icon.ico",
+      "signAndEditExecutable": false
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "allowElevation": false,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Consolidated Keys & Frequencies",
+      "deleteAppDataOnUninstall": false,
+      "runAfterFinish": true
+    },
+    "msi": {
+      "oneClick": false,
+      "perMachine": false,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Consolidated Keys & Frequencies",
+      "upgradeCode": "6F2C3E1A-8B4D-4E7A-9C51-2D7B0E4F9A63"
+    }
+  }
+}
