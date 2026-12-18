@@ -1,9 +1,9 @@
 'use strict';
 // Pure rules for the updater, kept apart so they can be tested without Electron.
-// Feed: GitHub Releases on alexbogatz2/Consolidated-Keys-and-Frequencies-Releases. Each release has the
+// Feed: GitHub Releases on alexbogatz2/Consolidated-Keys-and-Frequencies (the build publishes them on a v* tag). Each release has the
 // MSI and a manifest.json { version, file, sha256, size }. Nothing is installed unless the MSI's size and
 // SHA-256 match the manifest, and every download stays on GitHub's own hosts.
-const FEED = { owner: 'alexbogatz2', repo: 'Consolidated-Keys-and-Frequencies-Releases' };
+const FEED = { owner: 'alexbogatz2', repo: 'Consolidated-Keys-and-Frequencies' };
 const HOSTS = ['api.github.com', 'github.com', 'objects.githubusercontent.com', 'release-assets.githubusercontent.com'];
 const MAX_MSI = 400 * 1024 * 1024;
 
