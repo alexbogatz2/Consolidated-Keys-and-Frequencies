@@ -31,16 +31,17 @@ jobs:
           $m = [ordered]@{ version = $v; file = $msi.Name; sha256 = (Get-FileHash $msi.FullName -Algorithm SHA256).Hash.ToLower(); size = $msi.Length }
           $m | ConvertTo-Json -Compress | Set-Content -NoNewline -Encoding utf8NoBOM release/manifest.json
           Get-Content release/manifest.json
-      - name: Publish the release (tags only)
-        if: github.ref_type == 'tag'
+      - name: Publish the release (main, once per new version)
+        if: github.ref == 'refs/heads/main'
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           $v = (Get-Content package.json | ConvertFrom-Json).version
-          if ("v$v" -ne "${{ github.ref_name }}") { throw "Tag ${{ github.ref_name }} does not match package.json version $v" }
+          gh release view "v$v" --repo "${{ github.repository }}" 2>$null
+          if ($LASTEXITCODE -eq 0) { Write-Host "Release v$v already exists; nothing published."; exit 0 }
           $msi = (Get-ChildItem release/*.msi | Select-Object -First 1).FullName
-          gh release create "${{ github.ref_name }}" $msi release/manifest.json --repo "${{ github.repository }}" --title "Consolidated Keys & Frequencies $v" --notes "Installer and update manifest for version $v."
+          gh release create "v$v" $msi release/manifest.json --repo "${{ github.repository }}" --target "${{ github.sha }}" --title "Consolidated Keys & Frequencies $v" --notes "Installer and update manifest for version $v."
       - uses: actions/upload-artifact@v4
         with:
           name: Consolidated-Keys-and-Frequencies-Windows

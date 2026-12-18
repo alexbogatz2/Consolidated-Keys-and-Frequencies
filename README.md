@@ -13,4 +13,4 @@ Windows desktop program around the Harmony Lens page (app/index.html, built by p
 Build: `npm ci && npm test && npm run dist:win` on Windows (GitHub Actions workflow builds the MSI and manifest.json), or `npm run dist:zip` for the portable zip on Linux.
 Smoke test (Linux, needs xvfb and /tmp/ckfsmoke cert): `xvfb-run -a npx electron --no-sandbox desktop/smoke.cjs`.
 
-Publishing an update: bump "version" in package.json, push to main, then push the tag `v<version>`. The workflow builds the MSI and manifest.json and publishes them as that tag's release.
+Publishing an update: bump "version" in package.json and push to main. The workflow builds the MSI and manifest.json and, the first time it sees a new version, publishes them as release `v<version>`.
