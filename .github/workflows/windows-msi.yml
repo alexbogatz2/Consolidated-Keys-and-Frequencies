@@ -23,8 +23,18 @@ jobs:
       - run: npm ci
       - run: npm test
       - run: npm run dist:win
+      - name: Write update manifest
+        shell: pwsh
+        run: |
+          $msi = Get-ChildItem release/*.msi | Select-Object -First 1
+          $v = (Get-Content package.json | ConvertFrom-Json).version
+          $m = [ordered]@{ version = $v; file = $msi.Name; sha256 = (Get-FileHash $msi.FullName -Algorithm SHA256).Hash.ToLower(); size = $msi.Length }
+          $m | ConvertTo-Json -Compress | Set-Content -NoNewline -Encoding utf8NoBOM release/manifest.json
+          Get-Content release/manifest.json
       - uses: actions/upload-artifact@v4
         with:
           name: Consolidated-Keys-and-Frequencies-Windows
-          path: release/*.msi
+          path: |
+            release/*.msi
+            release/manifest.json
           if-no-files-found: error

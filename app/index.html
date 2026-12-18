@@ -109,6 +109,8 @@ audio{height:36px;max-width:280px}
 #setViews{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:6px}
 .set-note{font-size:12px;color:var(--mute);margin:0}
 .vbtns{display:flex;gap:8px;flex-wrap:wrap}
+.upbar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:8px 0;padding:8px 12px;border:1px solid var(--line);border-radius:10px}.upbar[hidden]{display:none}
+#lrLog{margin:6px 0 0;padding-left:18px;max-height:220px;overflow:auto;font-size:13px}
 .vhead{display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between}
 .vtabs{display:flex;flex-wrap:wrap;gap:6px}
 .vtabs button{min-height:34px;padding:0 12px;font-size:14px}
@@ -137,6 +139,7 @@ audio{height:36px;max-width:280px}
   <button id="bDl" hidden>Download Harmony Lens.html</button>
 </div>
 <div class="note" id="msg" hidden></div>
+<div class="upbar" id="upBar" hidden><span id="upBarText"></span><button id="upBarGo">Install now</button><button id="upBarLater">Later</button></div>
 <div class="note app-panel" id="appPanel" hidden>
   <div>
     <b>Run Harmony Lens in its own window.</b> This makes a desktop shortcut that opens the file in a Chrome or Edge app window, with no tabs or address bar and its own taskbar button. Nothing is installed and no admin rights are needed.
@@ -222,6 +225,7 @@ audio{height:36px;max-width:280px}
     <div class="vhead"><div class="vtabs" id="vtabs" role="tablist"></div><div class="vbtns"><button id="vSet">Settings</button><button id="vFull" title="Show this view full screen">Full screen</button></div></div>
     <div class="fig vfig"><canvas id="vcv"></canvas></div>
     <div class="vnote" id="vnote"></div>
+    <div id="vctl" class="vctl"></div>
   </section>
   <section class="card chroma">
     <div class="lab"><span>Chromagram, last 20 seconds</span><span>
@@ -252,6 +256,24 @@ audio{height:36px;max-width:280px}
         <label><input type="checkbox" id="tfBeats"> Follow the beat (BPM, beat dots and beat ticks)</label>
         <label><input type="checkbox" id="ghost"> Show the next song faintly in the last 20 seconds of this one</label>
         <label><input type="checkbox" id="wake"> Keep the screen awake while listening</label>
+        <label>Chord steadiness <select id="steady"><option value="quick">Quick (changes inside a beat)</option><option value="steady">Steady (on the beat)</option><option value="vsteady">Very steady</option><option value="classic">Classic (version 1 behaviour)</option></select></label>
+        <label>Light a piano key after the note holds for <select id="noteHold"><option value="0">no wait</option><option value="100">0.1 s</option><option value="200">0.2 s</option><option value="350">0.35 s</option><option value="500">0.5 s</option></select></label>
+      </fieldset>
+      <fieldset><legend>Night learning</legend>
+        <label><input type="checkbox" id="lrOn"> Learn songs from my Spotify history at night, with this PC's sound muted</label>
+        <label>From <select id="lrFrom"></select> until <select id="lrTo"></select></label>
+        <label><input type="checkbox" id="lrYield"> Stop if Spotify starts playing on another device</label>
+        <label>Spotify device <select id="lrDev"></select> <button id="lrDevFind">Find devices</button></label>
+        <div><button id="lrNow">Learn now (3-song muted test)</button><button id="lrStop" hidden>Stop learning</button> <span id="lrCount" class="set-note"></span></div>
+        <p class="set-note" id="lrState"></p>
+        <details><summary>Learning log</summary><ol id="lrLog"></ol></details>
+        <p class="set-note">Leave this program and Spotify open on the PC. Each song plays once, whole, on this PC's Spotify while Windows sound is muted; the program hears it, keeps its chords, and pauses Spotify at the end. Learned songs show their chords ahead of the music and steady the live chords. Private session in Spotify keeps these plays out of your recommendations.</p>
+      </fieldset>
+      <fieldset id="upSet"><legend>Updates</legend>
+        <div><span id="upVer"></span> <button id="upCheck">Check now</button> <button id="upInstall" hidden>Install update</button></div>
+        <p class="set-note" id="upState"></p>
+        <label>GitHub access token <input id="upTok" type="password" spellcheck="false" autocomplete="off" placeholder="only while the update feed is private"> <button id="upTokSave">Save</button></label>
+        <p class="set-note">The program checks for a new version when it opens and once a day, installs it for this Windows user only, and asks first if music is playing.</p>
       </fieldset>
       <fieldset><legend>Song data (key and tempo from outside)</legend>
         <label><input type="checkbox" id="tfOn"> Look up each song's key and tempo</label>
@@ -704,6 +726,7 @@ audio{height:36px;max-width:280px}
   class Engine {
     constructor(o) {
       o = o || {};
+      this.decOpts = o.decoder || null;
       this.sr = o.sampleRate || 48000;
       this.tier = o.tier != null ? o.tier : 1;
       this.reset();
@@ -716,6 +739,9 @@ audio{height:36px;max-width:280px}
       this.chord = null; this.pending = null; this.pendingSince = 0;
       this.segments = []; this.lastT = null; this.energy = 0; this.silentFor = 0; this.keyHistory = [];
       this.transition = null;
+      this.dec = Object.assign({ on: true, mode: 'beat', decideAt: 0.25, margin: 0.12, hintBonus: 0.07, lag: 0.12, xPen: 0.04, keepTo: 0.35, beta: 14, tauSwitch: 1.6, keyPrior: 0.6, hold: 0.55, tauChroma: 0.1, ncLevel: 0.5 }, this.decOpts || {});
+      this._acc = null; this._prevAcc = null; this._bk = null;
+      this.decChroma = makeChroma(); this.alpha = null; this.beatPeriod = this.beatPeriod || 0.5; this.chartPrior = null; this.decFrames = [];
     }
     _peaks(db, fftSize, fLo, fHi, out, peaks) {
       const binHz = this.sr / fftSize;
@@ -795,14 +821,131 @@ audio{height:36px;max-width:280px}
           this.bassChroma[i] += (bass[i] - this.bassChroma[i]) * ab;
           this.keyChroma[i] += (raw[i] - this.keyChroma[i]) * ak;
         }
+        const ad = 1 - Math.exp(-dt / this.dec.tauChroma);
+        for (let i = 0; i < 12; i++) this.decChroma[i] += (raw[i] - this.decChroma[i]) * ad;
         this.silentFor = 0;
       } else {
         this.silentFor += dt;
         for (let i = 0; i < 12; i++) { this.chordChroma[i] *= 1 - ac; this.bassChroma[i] *= 1 - ab; }
       }
       this._updateKey(t, dt, silent);
+      this._dt = dt; this._record(t, raw, bass, silent);
       this._updateChord(t, silent);
       return this.state(t);
+    }
+    /* Keeps a light record (about 10 a second) of chroma for learning a whole song later. */
+    _record(t, raw, bass, silent) {
+      if (!this.recording) return;
+      const last = this.decFrames[this.decFrames.length - 1];
+      if (last && t - last.t < 0.1) return;
+      this.decFrames.push({ t, c: Array.from(raw, v => Math.round(v * 255)), b: Array.from(bass, v => Math.round(v * 255)), s: silent ? 1 : 0 });
+    }
+    /* Steady decoder: a hidden Markov model over every chord, filtered frame by frame.
+       A chord change has to win for a good part of a beat before it shows. */
+    _decodeCand(t, dt, silent, bassPc) {
+      const P = this.dec, Qs = Q.filter(q => q.tier <= this.tier), NQ = Qs.length, NS = NQ * 12 + 1;
+      if (!this.alpha || this.alpha.length !== NS) { this.alpha = new Float64Array(NS); this._score = new Float64Array(NS); this._prior = new Float64Array(NS); }
+      const sc = this._score, pr = this._prior, key = this.key;
+      const quiet = silent || this.energy < 0.05;
+      const r = rankChords(this.decChroma, bassPc, key, { tier: this.tier });
+      const qi = {}; Qs.forEach((q, i) => qi[q.id] = i);
+      for (const c of r) sc[c.root * NQ + qi[c.q]] = c.score;
+      sc[NS - 1] = quiet ? 1 : P.ncLevel;
+      // prior for where a change lands: chords in the key, and the learned chart when there is one
+      let cp = this.chartPrior && this.chartPrior(t);
+      for (let r0 = 0; r0 < 12; r0++) for (let i = 0; i < NQ; i++) {
+        let p = key && isDiatonic(r0, Qs[i].id, key) ? P.keyPrior : 0;
+        if (cp && cp.root === r0 && QBY[cp.q] && Qs[i].tri && QBY[cp.q].tri === Qs[i].tri) p += cp.w || 2;
+        pr[r0 * NQ + i] = p;
+      }
+      pr[NS - 1] = 0;
+      const eps = Math.min(0.5, 1 - Math.exp(-Math.max(dt, 0.005) / P.tauSwitch)), ls = Math.log(1 - eps), lm = Math.log(eps);
+      const a = this.alpha; let mx = -Infinity; for (let j = 0; j < NS; j++) if (a[j] > mx) mx = a[j];
+      let tot = 0; for (let j = 0; j < NS; j++) tot += Math.exp(a[j] - mx); const lse = mx + Math.log(tot);
+      let pz = 0; for (let j = 0; j < NS; j++) pz += Math.exp(pr[j]); const lpz = Math.log(pz);
+      let best = 0, bv = -Infinity;
+      for (let j = 0; j < NS; j++) {
+        const stay = a[j] + ls, move = lm + lse + pr[j] - lpz;
+        const v = P.beta * sc[j] + (stay > move ? stay + Math.log1p(Math.exp(move - stay)) : move + Math.log1p(Math.exp(stay - move)));
+        a[j] = v; if (v > bv) { bv = v; best = j; }
+      }
+      for (let j = 0; j < NS; j++) a[j] -= bv;
+      this.decBest = best;
+      const curJ = this.chord ? this.chord.root * NQ + (qi[this.chord.q] != null ? qi[this.chord.q] : 0) : NS - 1;
+      // margin: keep the current chord unless the newcomer is clearly ahead
+      const pick = best !== curJ && a[curJ] > -P.margin ? curJ : best;
+      if (pick === NS - 1) return null;
+      const root = Math.floor(pick / NQ), q = Qs[pick % NQ].id;
+      const pcs = chordPcs(root, q);
+      return { root, q, score: sc[pick], bass: bassPc != null && pcs.includes(bassPc) ? bassPc : root };
+    }
+    /* Beat-synchronous chords: sound is pooled over each beat and the chord is chosen
+       once enough of the beat has been heard. A change starts at the beat it belongs to. */
+    _beatChord(t, silent) {
+      const P = this.dec, bp = Math.max(0.2, Math.min(2.5, this.beatPeriod || 0.5)), ph = this.beatPhase || 0;
+      const tt = t - P.lag, k = Math.floor((tt - ph) / bp);
+      if (k !== this._bk) {
+        if (this._acc && this._acc.n) this._decideBeat(t, this._acc, true);
+        this._prevAcc = this._acc; this._bk = k;
+        this._acc = { c: new Float32Array(12), b: new Float32Array(12), n: 0, q: 0, start: ph + k * bp + P.lag };
+      }
+      const A = this._acc, raw = this.rawChroma;
+      if (!silent && this.energy > 0) { const w = 0.3 + this.energy; for (let i = 0; i < 12; i++) { A.c[i] += raw[i] * w; A.b[i] += this.bassChroma[i] * w; } A.n++; }
+      else A.q++;
+      const frac = (tt - ph - k * bp) / bp;
+      if (frac >= P.decideAt) this._decideBeat(t, A, false);
+    }
+    _decideBeat(t, A, final) {
+      const P = this.dec;
+      if (A.q > 2 * Math.max(1, A.n)) { if (this.chord && this.silentFor > 0.6) this._commit(null, Math.max(A.start, this._lastStart || 0), t); return; }
+      if (!A.n) return;
+      let bp = 0; for (let i = 1; i < 12; i++) if (A.b[i] > A.b[bp]) bp = i;
+      let bs = 0; for (let i = 0; i < 12; i++) bs += A.b[i]; const bassPc = bs > 0 && A.b[bp] / bs > 0.25 ? bp : null;
+      // the beat before helps when this one has barely started
+      const c = Float32Array.from(A.c);
+      if (!final && this._prevAcc && this._prevAcc.n && A.n < 4) for (let i = 0; i < 12; i++) c[i] += this._prevAcc.c[i] * 0.25;
+      const r = rankChords(c, bassPc, this.key, { tier: this.tier });
+      for (const x of r) if (!QBY[x.q].tri) x.score -= P.xPen;
+      // a learned chart for this song says what chord is due now: a small lean toward it, never a takeover
+      const hint = this.hint; if (hint) for (const x of r) if (x.root === hint.root && x.q === hint.q) x.score += P.hintBonus;
+      r.sort((a, b) => b.score - a.score);
+      this.candidates = r.slice(0, 6);
+      const best = r[0]; if (!best) return;
+      const cur = this.chord, curR = cur ? r.find(x => x.root === cur.root && x.q === cur.q) : null;
+      // same chord family as now: keep the name steady, only the bass may move
+      const fam = x => x && QBY[x.q] && QBY[x.q].tri ? x.root + QBY[x.q].tri : null;
+      if (cur && (best.root === cur.root && best.q === cur.q)) { this._bassMove(best, bassPc, t); return; }
+      if (cur && curR && best.score - curR.score < P.margin) return;
+      if (cur && fam(best) && fam(best) === fam(cur) && curR && best.score - curR.score < P.margin * 3) return;
+      if (best.score < P.keepTo) return;
+      if (A.changed && !final) return; // one change per beat
+      if (final && A.changed && cur && A.changed !== fam(best)) return;
+      const pcs = chordPcs(best.root, best.q);
+      const cand = { root: best.root, q: best.q, score: best.score, bass: bassPc != null && pcs.includes(bassPc) ? bassPc : best.root };
+      A.changed = fam(cand) || 'x';
+      this._commit(cand, Math.max(A.start, this._lastStart || 0), t);
+    }
+    _bassMove(best, bassPc, t) {
+      if (!this.chord) return; this.chord.score = best.score;
+      const pcs = chordPcs(this.chord.root, this.chord.q), nb = bassPc != null && pcs.includes(bassPc) ? bassPc : this.chord.root;
+      if (nb !== this.chord.bass) { this.chord = Object.assign({}, this.chord, { bass: nb }); const seg = this.segments[this.segments.length - 1]; if (seg && seg.end == null) { seg.chord = this.chord; seg.roman = romanFor(this.chord, this.key); } }
+    }
+    _commit(cand, start, t) {
+      const same = (a, b) => (!a && !b) || (a && b && a.root === b.root && a.q === b.q);
+      if (same(cand, this.chord)) return;
+      this._lastStart = start; this.pending = null; this.bassPending = null;
+      let open = this.segments[this.segments.length - 1];
+      if (open && (open.end == null || open.end > start)) open.end = start;
+      if (open && open.end != null && open.end <= open.start) { this.segments.pop(); open = this.segments[this.segments.length - 1]; if (open && same(open.chord, cand)) { open.end = null; this.chord = open.chord; return; } }
+      const prevChord = this.chord; this.chord = cand;
+      const seg = { chord: cand, start, end: null, key: this.key, roman: romanFor(cand, this.key) };
+      this.segments.push(seg); if (this.segments.length > 400) this.segments.shift();
+      const chords = this.segments.filter(s => s.chord);
+      if (cand && chords.length >= 2) {
+        const a = chords[chords.length - 2].chord, A = chordPcs(a.root, a.q), B = chordPcs(cand.root, cand.q);
+        seg.motion = rootMotion(a, cand); seg.plr = plrPath(a, cand); seg.vl = voiceLeading(A, B); seg.cadence = cadenceFor(chords.slice(-3), this.key);
+      }
+      this.transition = { from: prevChord, to: cand, t: start };
     }
     /* Feed a ready-made chroma (tests, MIDI) instead of a spectrum. */
     processChroma(chroma, bassPc, t) {
@@ -862,7 +1005,12 @@ audio{height:36px;max-width:280px}
       let bassPc = null; let bm = 0;
       for (let i = 0; i < 12; i++) if (this.bassChroma[i] > bm) { bm = this.bassChroma[i]; bassPc = i; }
       if (bm < 0.35) bassPc = null;
-      if (!silent || this.silentFor < 0.6) {
+      if (this.dec.on && this.dec.mode === 'beat' && this._dt != null) { this._beatChord(t, silent); return; }
+      if (this.dec.on && this._dt != null) {
+        const r = rankChords(this.chordChroma, bassPc, this.key, { tier: this.tier, prev: this.chord });
+        this.candidates = r.slice(0, 6);
+        cand = this._decodeCand(t, this._dt, silent && this.silentFor > 0.6, bassPc);
+      } else if (!silent || this.silentFor < 0.6) {
         const r = rankChords(this.chordChroma, bassPc, this.key, { tier: this.tier, prev: this.chord });
         this.candidates = r.slice(0, 6);
         const best = r[0];
@@ -890,7 +1038,7 @@ audio{height:36px;max-width:280px}
         return;
       }
       if (!this.pending || !same(this.pending, cand)) { this.pending = cand; this.pendingSince = t; return; }
-      const hold = cand ? 0.22 : 0.5;
+      const hold = this.dec.on && this._dt != null ? Math.max(0.12, Math.min(1.0, this.dec.hold * this.beatPeriod)) * (cand ? 1 : 1.5) : cand ? 0.22 : 0.5;
       if (t - this.pendingSince < hold) return;
       // commit change
       const start = this.pendingSince;
@@ -934,7 +1082,89 @@ audio{height:36px;max-width:280px}
   }
   function normalize(c) { let m = 0; for (let i = 0; i < 12; i++) if (c[i] > m) m = c[i]; if (m > 0) for (let i = 0; i < 12; i++) c[i] /= m; }
 
-  return { Engine, QUALITIES: Q, QBY, spell, spellRoot, spellTone, rootName, keyName, chordName, chordPcs, rankChords, romanFor, plrPath, voiceLeading, setClass, primeForm, intervalVector, toneName, modeLens, keyIndex, keyFromIndex, scaleSet, cadenceFor, DEG_LABEL };
+  // ---------- whole songs (learning mode) ----------
+  /* Tempo and beat phase from onset strengths [{t, v}]; bpm searched near bpmHint when given. */
+  function fitBeatsFlux(flux, bpmHint) {
+    if (flux.length < 40) return null;
+    let mean = 0; for (const f of flux) mean += f.v; mean /= flux.length;
+    const score = bpm => { const w = 2 * Math.PI * bpm / 60; let c = 0, s = 0, tot = 0; for (const f of flux) { const v = f.v - mean; if (v <= 0) continue; c += v * Math.cos(w * f.t); s += v * Math.sin(w * f.t); tot += v; } return { bpm, mag: tot ? Math.hypot(c, s) / tot : 0, th: Math.atan2(s, c) }; };
+    let best = null;
+    const lo = bpmHint ? bpmHint * 0.985 : 70, hi = bpmHint ? bpmHint * 1.015 : 180, step = bpmHint ? bpmHint * 0.0025 : 0.5;
+    for (let b = lo; b <= hi; b += step) { const r = score(b); if (!best || r.mag > best.mag) best = r; }
+    if (!bpmHint && best) {
+      if (best.bpm < 80) { const d = score(best.bpm * 2); if (d.mag > best.mag * 0.6) best = d; }
+      else if (best.bpm > 160) { const h = score(best.bpm / 2); if (h.mag > best.mag * 0.6) best = h; }
+    }
+    if (!best) return null;
+    const period = 60 / best.bpm;
+    return { bpm: best.bpm, period, ref: (best.th / (2 * Math.PI)) * period, conf: best.mag };
+  }
+  /* Beat times across a whole recording: one tempo, phase refitted every 4 s so drift is followed. */
+  function beatGrid(flux, t0, t1, bpmHint) {
+    const all = fitBeatsFlux(flux, bpmHint);
+    const per = all && all.conf > 0.05 ? all.period : 0.5, beats = [];
+    for (let c = t0; c < t1; c += 4) {
+      const win = flux.filter(f => f.t > c - 4 && f.t < c + 8), m = all && win.length > 40 ? fitBeatsFlux(win, all.bpm) || all : all || { period: per, ref: t0 };
+      let b = Math.ceil((c - m.ref) / m.period) * m.period + m.ref;
+      for (; b < c + 4; b += m.period) if (b >= t0 && b < t1 && (!beats.length || b - beats[beats.length - 1] > m.period * 0.5)) beats.push(b);
+    }
+    return { beats, bpm: all ? all.bpm : 60 / per, conf: all ? all.conf : 0 };
+  }
+  function keyOfFrames(frames) {
+    const kc = new Float64Array(12);
+    for (const f of frames) if (!f.s) for (let i = 0; i < 12; i++) kc[i] += f.c[i];
+    let bi = 0; const sc = new Float64Array(24);
+    for (let i = 0; i < 24; i++) {
+      const k = keyFromIndex(i), prof = i < 12 ? KK_MAJ : KK_MIN, rot = new Array(12);
+      for (let j = 0; j < 12; j++) rot[(j + k.tonic) % 12] = prof[j];
+      sc[i] = pearson(kc, rot); if (sc[i] > sc[bi]) bi = i;
+    }
+    return { key: keyFromIndex(bi), scores: sc };
+  }
+  /* A whole song's chords from recorded frames {t, c[12], b[12] (0-255), s} and beat times.
+     Unlike live listening it sees the whole song: the key is settled first, and the chord path is
+     chosen by dynamic programming over beats (a change has to pay for itself), so it can look ahead. */
+  function chartFromFrames(frames, beats, opts) {
+    opts = opts || {};
+    const tier = opts.tier || 1, lag = opts.lag != null ? opts.lag : 0.12, pen = opts.switchPen != null ? opts.switchPen : 0.2, xPen = opts.xPen != null ? opts.xPen : 0.04;
+    const key = opts.key || keyOfFrames(frames).key;
+    const Qs = Q.filter(q => q.tier <= tier), NQ = Qs.length, NS = NQ * 12 + 1, NC = NS - 1, qi = {}; Qs.forEach((q, i) => qi[q.id] = i);
+    const steps = []; let fi = 0;
+    for (let i = 0; i + 1 < beats.length; i++) {
+      const a = beats[i] + lag, z = beats[i + 1] + lag, c = new Float32Array(12), b = new Float32Array(12); let n = 0, quiet = 0;
+      while (fi < frames.length && frames[fi].t < a) fi++;
+      for (let j = fi; j < frames.length && frames[j].t < z; j++) { const f = frames[j]; if (f.s) { quiet++; continue; } for (let k = 0; k < 12; k++) { c[k] += f.c[k]; b[k] += f.b[k]; } n++; }
+      const sc = new Float64Array(NS).fill(-1);
+      if (!n || quiet > 2 * n) { sc[NC] = 1; steps.push({ t: beats[i], sc, bass: null }); continue; }
+      let bp = 0, bs = 0; for (let k = 0; k < 12; k++) { bs += b[k]; if (b[k] > b[bp]) bp = k; }
+      const bassPc = bs > 0 && b[bp] / bs > 0.25 ? bp : null;
+      for (const x of rankChords(c, bassPc, key, { tier })) { const s0 = x.score - (QBY[x.q].tri ? 0 : xPen); sc[x.root * NQ + qi[x.q]] = s0; }
+      sc[NC] = 0.2;
+      steps.push({ t: beats[i], sc, bass: bassPc });
+    }
+    if (!steps.length) return { key, chords: [] };
+    // Viterbi: stay is free, any change costs pen
+    const back = []; let V = Float64Array.from(steps[0].sc);
+    for (let i = 1; i < steps.length; i++) {
+      let m = 0; for (let s2 = 1; s2 < NS; s2++) if (V[s2] > V[m]) m = s2;
+      const nv = new Float64Array(NS), bk = new Int16Array(NS), sc = steps[i].sc;
+      for (let s2 = 0; s2 < NS; s2++) { const stay = V[s2], move = V[m] - pen; if (stay >= move) { nv[s2] = stay + sc[s2]; bk[s2] = s2; } else { nv[s2] = move + sc[s2]; bk[s2] = m; } }
+      back.push(bk); V = nv;
+    }
+    let s2 = 0; for (let k = 1; k < NS; k++) if (V[k] > V[s2]) s2 = k;
+    const path = new Int16Array(steps.length); path[steps.length - 1] = s2;
+    for (let i = steps.length - 1; i > 0; i--) { s2 = back[i - 1][s2]; path[i - 1] = s2; }
+    const chords = []; let prev = -2;
+    for (let i = 0; i < steps.length; i++) {
+      const st = path[i]; if (st === prev) continue; prev = st;
+      if (st === NC) { chords.push({ t: steps[i].t, root: null, q: null }); continue; }
+      const root = Math.floor(st / NQ), q = Qs[st % NQ].id, pcs = chordPcs(root, q), bp = steps[i].bass;
+      chords.push({ t: steps[i].t, root, q, bass: bp != null && pcs.includes(bp) ? bp : root, score: +steps[i].sc[st].toFixed(3) });
+    }
+    return { key, chords };
+  }
+
+  return { Engine, fitBeatsFlux, beatGrid, keyOfFrames, chartFromFrames, QUALITIES: Q, QBY, spell, spellRoot, spellTone, rootName, keyName, chordName, chordPcs, rankChords, romanFor, plrPath, voiceLeading, setClass, primeForm, intervalVector, toneName, modeLens, keyIndex, keyFromIndex, scaleSet, cadenceFor, DEG_LABEL };
 });
 
 </script>
@@ -992,22 +1222,30 @@ function ensureCtx() {
 }
 function newEngine() {
   eng = new H.Engine({ sampleRate: ctx ? ctx.sampleRate : 48000, tier: +$('tier').value });
+  applySteady();
   history.length = 0; lastSegCount = -1; lastSt = null; trail = [];
   if (lockKey) { eng.key = lockKey; eng.lockedKey = true; }
   resetSongBuffers();
+}
+const STEADY = { quick: { margin: 0.06, decideAt: 0.15 }, steady: { margin: 0.12, decideAt: 0.25 }, vsteady: { margin: 0.16, decideAt: 0.3 } };
+function applySteady() {
+  if (!eng || !eng.dec) return;
+  const v = store.get('steady', 'steady');
+  if (v === 'classic') eng.dec.on = false; else { eng.dec.on = true; eng.dec.mode = 'beat'; Object.assign(eng.dec, STEADY[v] || STEADY.steady); }
 }
 function stopAll() {
   if (demo) { demo.stop(); demo = null; }
   if (stream) { stream.getTracks().forEach(t => t.stop()); stream = null; }
   if (srcNode) { try { srcNode.disconnect(); } catch (e) {} srcNode = null; }
   const p = $('player'); if (!p.paused) p.pause();
+  if (HLX.onStop) HLX.onStop();
   running = false; $('bStop').hidden = true; $('src').textContent = 'Not listening'; clearAhead();
   ['bSys', 'bIn', 'bFile', 'bDemo'].forEach(id => $(id).classList.remove('on'));
 }
 function connect(node, label, btn, audible) {
   srcNode = node; node.connect(anHi); node.connect(anLo);
   if (audible) routeAudible(node);
-  running = true; $('bStop').hidden = false; $('src').textContent = label + aheadLabel(); $(btn).classList.add('on'); say('');
+  running = true; if (HLX.onConnect) HLX.onConnect(node); $('bStop').hidden = false; $('src').textContent = label + aheadLabel(); $(btn).classList.add('on'); say('');
 }
 const rawAudio = { echoCancellation: false, noiseSuppression: false, autoGainControl: false };
 $('bSys').onclick = async () => {
@@ -1365,6 +1603,9 @@ function analyse() {
   if (!running || !eng || prep) return;
   const t = ctx.currentTime;
   anHi.getFloatFrequencyData(bufHi); anLo.getFloatFrequencyData(bufLo);
+  const bl = BT.live;
+  if (bl && bl.conf > 0.12) { eng.beatPeriod = bl.period; eng.beatPhase = ((bl.ref % bl.period) + bl.period) % bl.period; } else { eng.beatPeriod = 0.5; eng.beatPhase = 0; }
+  const lm = rpLive() ? rpKnown() : null; eng.hint = lm && lm.src === 'learned' ? lrnHintAt(lm, (spPos() - 0.1) * 1000) : null;
   const st = eng.process({ hi: bufHi, hiFft: anHi.fftSize, lo: bufLo, loFft: anLo.fftSize }, t);
   if (eng.lockedKey && lockKey) eng.key = lockKey;
   history.push({ t, c: Float32Array.from(st.raw.map((v, i) => Math.max(v * 0.6, st.chroma[i]))) });
@@ -1542,7 +1783,7 @@ function afterAnalyse(st, t) {
   // a quiet gap of 2.5 s between songs counts as a new song when Spotify can't say
   if (eng.silentFor > hf.gap) gapArmed = true;
   else if (gapArmed && st.energy > 0) { gapArmed = false; if (!SP.live()) songBoundary(null); }
-  v4Frame(st, t); tfFrame(st, t);
+  v4Frame(st, t); tfFrame(st, t); if (LRN.cur) lrnFrame(st, t);
 }
 function resetSongBuffers() { snaps.length = 0; notesBuf.length = 0; tensionBuf.length = 0; lastTensionT = -1; gapArmed = false; songStartT = ctx ? ctx.currentTime : 0; kbLev.fill(0); v4Reset(); beatsReset(); }
 
@@ -1569,11 +1810,12 @@ function buildTabs() {
   if (!viewOn(view)) view = vis[0][0];
   setView(view);
 }
-let view = store.get('view', 'keys'); if (!VIEWS.some(v => v[0] === view)) view = 'keys';
+let view = store.get('view', 'keys'); if (!VIEWS.some(v => v[0] === view) && !/^az/.test(view)) view = 'keys';
 function setView(v) {
   view = v; store.set('view', v);
   [...$('vtabs').children].forEach(b => { b.classList.toggle('on', b.dataset.v === v); b.setAttribute('aria-selected', b.dataset.v === v); });
   $('vnote').textContent = VIEWS.find(x => x[0] === v)[2];
+  if (HLX.onView) HLX.onView(v);
 }
 $('vtabs').onclick = e => { const b = e.target.closest('button[data-v]'); if (b) setView(b.dataset.v); };
 $('vFull').onclick = () => { const d = document; (d.fullscreenElement ? d.exitFullscreen() : $('views').requestFullscreen()).catch(() => {}); };
@@ -1597,7 +1839,9 @@ function arrow(g, x0, y0, x1, y1, s) {
 function drawKeys(g, W, Hh, st) {
   const lo = 28, hi = 96; // E1 .. C7
   const lastC = findAt(notesBuf, st.t + 1e-6), last = lastC && st.t - lastC.t < 0.5 ? lastC.v : null;
-  for (let i = 0; i < MIDI_N; i++) { const v = last && running ? last[i] / 255 : 0; kbLev[i] = v > kbLev[i] ? v : kbLev[i] * 0.86; }
+  const holdS = (+store.get('noteHold', '200')) / 1000; let held = null;
+  if (last && running && holdS > 0) { held = new Float32Array(MIDI_N).fill(1); let n = 0; for (let j = notesBuf.length - 1; j >= 0 && notesBuf[j].t > st.t - holdS; j--) { if (notesBuf[j].t > st.t + 1e-6) continue; const c = notesBuf[j].v; n++; for (let i = 0; i < MIDI_N; i++) { const x = c[i] / 255; if (x < held[i]) held[i] = x; } } if (!n) held = null; }
+  for (let i = 0; i < MIDI_N; i++) { const v = last && running ? (held ? held[i] : last[i] / 255) : 0; kbLev[i] = v > kbLev[i] ? v : kbLev[i] * 0.86; }
   const whites = []; for (let m = lo; m <= hi; m++) if (!isBlack(m)) whites.push(m);
   const top = 46, kh = Math.min(Hh - top - 28, 260), ww = W / whites.length, bw = ww * 0.62, bh = kh * 0.62;
   const roles = chordRoles(st), key = st.key, scale = key ? H.scaleSet(key) : null, bassPc = st.chord ? st.chord.bass : null;
@@ -1866,7 +2110,7 @@ function parseReturn(text, wantState) {
 Object.assign(HLX, { b64url, pkceChallenge, authUrl, parseReturn });
 function spSay(t, err) { $('spMsg').textContent = t || ''; $('spMsg').className = err ? 'sp-err' : ''; }
 function spSaveTok(j) {
-  SP.tok = { access: j.access_token, refresh: j.refresh_token || (SP.tok && SP.tok.refresh), exp: Date.now() + (j.expires_in || 3600) * 1000 };
+  SP.tok = { access: j.access_token, refresh: j.refresh_token || (SP.tok && SP.tok.refresh), exp: Date.now() + (j.expires_in || 3600) * 1000, scope: j.scope || (SP.tok && SP.tok.scope) || '' };
   store.set('sp.tok', JSON.stringify(SP.tok));
 }
 async function spToken(body) {
@@ -2681,7 +2925,8 @@ HLX.spPos = spPos;
 var RP = { map: (() => { try { return JSON.parse(store.get('replay', '{}')) || {}; } catch (e) { return {}; } })(), rec: null, posOff: null, on: store.get('replay.on', '1') === '1' };
 function rpSave() {
   const ids = Object.keys(RP.map);
-  if (ids.length > 400) ids.sort((a, b) => (RP.map[a].at || 0) - (RP.map[b].at || 0)).slice(0, ids.length - 400).forEach(id => delete RP.map[id]);
+  const cap = (id, n) => { const list = ids.filter(id2 => (RP.map[id2].src === 'learned') === id); if (list.length > n) list.sort((a, b) => (RP.map[a].at || 0) - (RP.map[b].at || 0)).slice(0, list.length - n).forEach(id2 => delete RP.map[id2]); };
+  cap(false, 400); cap(true, 1500);
   try { store.set('replay', JSON.stringify(RP.map)); } catch (e) {}
 }
 function rpLive() { return RP.on && SP.now && SP.now.playing && running && !prep && !demo && srcNode !== mediaNode; }
@@ -2701,7 +2946,9 @@ function rpFrame(t) {
 function rpFinish() {
   const r = RP.rec; RP.rec = null; RP.posOff = null;
   if (!RP.on || !r || r.tl.length < 4 || !r.dur || (r.to - r.from) / r.dur < 0.6) return false;
-  const prev = RP.map[r.id] || {}; RP.map[r.id] = { tl: r.tl, plays: (prev.plays || 0) + 1, at: Date.now(), title: SP.now && SP.now.id === r.id ? SP.now.title : prev.title || '' };
+  const prev = RP.map[r.id] || {};
+  if (prev.src === 'learned') { prev.plays = (prev.plays || 0) + 1; prev.at = Date.now(); rpSave(); return true; }
+  RP.map[r.id] = { tl: r.tl, plays: (prev.plays || 0) + 1, at: Date.now(), title: SP.now && SP.now.id === r.id ? SP.now.title : prev.title || '' };
   rpSave(); rpSettings(); return true;
 }
 function rpKnown() { return RP.on && SP.now && RP.map[SP.now.id] && RP.map[SP.now.id].tl.length ? RP.map[SP.now.id] : null; }
@@ -2781,11 +3028,1257 @@ function drawCamelot(g, W, Hh, st) {
   }
 }
 VIEW_DRAW.camelot = drawCamelot;
+// =====================================================================
+// CKF analyzers: oscilloscope, goniometer, spectrum, spectrogram, loudness,
+// tuner, phase per band and sub/mains split. Views are registered as az*.
+// This text is pasted into Harmony Lens' main script block, after VIEW_DRAW.
+// It uses the page's VIEWS, VIEW_DRAW, HLX, ctx, srcNode, running, fit,
+// inkC, muteC, dark, FONT, store, $ and esc, and never touches ctx.destination.
+// =====================================================================
+const AZ = (() => {
+  const LN10 = Math.LN10;
+  const lk = p => p > 0 ? -0.691 + 10 * Math.log10(p) : -Infinity; // BS.1770 power to LUFS
+  const db10 = p => p > 1e-30 ? 10 * Math.log10(p) : -300;
+  const db20 = a => a > 1e-15 ? 20 * Math.log10(a) : -300;
+
+  // ---- BS.1770-4 K-weighting, derived for any sample rate (same maths as libebur128) ----
+  function kWeightCoefs(sr) {
+    let f0 = 1681.974450955533, G = 3.999843853973347, Q = 0.7071752369554196;
+    let K = Math.tan(Math.PI * f0 / sr);
+    const Vh = Math.pow(10, G / 20), Vb = Math.pow(Vh, 0.4996667741545416);
+    let a0 = 1 + K / Q + K * K;
+    const shelf = { b: [(Vh + Vb * K / Q + K * K) / a0, 2 * (K * K - Vh) / a0, (Vh - Vb * K / Q + K * K) / a0], a: [1, 2 * (K * K - 1) / a0, (1 - K / Q + K * K) / a0] };
+    f0 = 38.13547087602444; Q = 0.5003270373238773; K = Math.tan(Math.PI * f0 / sr);
+    a0 = 1 + K / Q + K * K;
+    const hp = { b: [1, -2, 1], a: [1, 2 * (K * K - 1) / a0, (1 - K / Q + K * K) / a0] };
+    return { shelf, hp };
+  }
+  const kFlat = k => [k.shelf.b[0], k.shelf.b[1], k.shelf.b[2], k.shelf.a[1], k.shelf.a[2], k.hp.b[0], k.hp.b[1], k.hp.b[2], k.hp.a[1], k.hp.a[2]];
+
+  // ---- 4x oversampling interpolator for true peak (Kaiser-windowed sinc, polyphase) ----
+  function besselI0(x) { let s = 1, t = 1; for (let k = 1; k < 40; k++) { t *= (x / (2 * k)) * (x / (2 * k)); s += t; if (t < 1e-12 * s) break; } return s; }
+  function tpTaps(P = 16, beta = 7) {
+    const L = 4 * P, c = (L - 1) / 2, h = new Float64Array(L), out = new Float32Array(L), i0b = besselI0(beta);
+    for (let n = 0; n < L; n++) {
+      const t = (n - c) / 4, s = t === 0 ? 1 : Math.sin(Math.PI * t) / (Math.PI * t), r = (n - c) / (c + 1);
+      h[n] = s * besselI0(beta * Math.sqrt(Math.max(0, 1 - r * r))) / i0b;
+    }
+    for (let p = 0; p < 4; p++) {
+      let sum = 0; for (let j = 0; j < P; j++) sum += h[p + 4 * j];
+      for (let j = 0; j < P; j++) out[p * P + j] = h[p + 4 * j] / sum;
+    }
+    return { taps: out, P };
+  }
+
+  // ---- gap-free meter core: runs inside the AudioWorklet (its source is sent as text) ----
+  // Every 100 ms it reports per channel: K-weighted mean square, plain mean square, sample peak and true peak.
+  class AzMeterCore {
+    constructor(sr, coefs, taps, P) {
+      this.blk = Math.max(1, Math.round(sr / 10)); this.n = 0; this.c = Float64Array.from(coefs);
+      this.T = Float32Array.from(taps); this.P = P; this.ch = [this.mk(), this.mk()]; this.nch = 0;
+      this.zero = new Float32Array(128); this.onBlock = null;
+    }
+    mk() { return { s: new Float64Array(4), h: new Float32Array(this.P * 2), w: 0, k: 0, r: 0, sp: 0, tp: 0 }; }
+    run(st, x, a, b) {
+      const c = this.c, T = this.T, P = this.P, h = st.h, S = st.s;
+      let s0 = S[0], s1 = S[1], s2 = S[2], s3 = S[3], k = st.k, r = st.r, sp = st.sp, tp = st.tp, w = st.w;
+      for (let i = a; i < b; i++) {
+        const v = x[i];
+        const y1 = c[0] * v + s0; s0 = c[1] * v - c[3] * y1 + s1; s1 = c[2] * v - c[4] * y1;
+        const y2 = c[5] * y1 + s2; s2 = c[6] * y1 - c[8] * y2 + s3; s3 = c[7] * y1 - c[9] * y2;
+        k += y2 * y2; r += v * v; const av = v < 0 ? -v : v; if (av > sp) sp = av;
+        w = w === 0 ? P - 1 : w - 1; h[w] = v; h[w + P] = v;
+        for (let p = 0, o = 0; p < 4; p++, o += P) {
+          let acc = 0; for (let j = 0; j < P; j++) acc += T[o + j] * h[w + j];
+          if (acc < 0) acc = -acc; if (acc > tp) tp = acc;
+        }
+      }
+      S[0] = s0; S[1] = s1; S[2] = s2; S[3] = s3; st.k = k; st.r = r; st.sp = sp; st.tp = tp; st.w = w;
+    }
+    process(inp, n) {
+      if (inp.length) this.nch = Math.min(2, inp.length);
+      const nch = this.nch || 1;
+      if (!inp.length && this.zero.length < n) this.zero = new Float32Array(n);
+      let off = 0;
+      while (off < n) {
+        const seg = Math.min(n - off, this.blk - this.n);
+        for (let ch = 0; ch < nch; ch++) this.run(this.ch[ch], inp.length ? inp[Math.min(ch, inp.length - 1)] : this.zero, off, off + seg);
+        off += seg; this.n += seg;
+        if (this.n >= this.blk) {
+          const m = { nch, k: [], r: [], sp: [], tp: [] };
+          for (let ch = 0; ch < nch; ch++) {
+            const st = this.ch[ch];
+            m.k.push(st.k / this.blk); m.r.push(st.r / this.blk); m.sp.push(st.sp); m.tp.push(Math.max(st.tp, st.sp));
+            st.k = 0; st.r = 0; st.sp = 0; st.tp = 0;
+          }
+          this.n = 0; if (this.onBlock) this.onBlock(m);
+        }
+      }
+    }
+  }
+  const WORKLET_SRC = () => AzMeterCore.toString() + `
+class AzMeterProc extends AudioWorkletProcessor {
+  constructor(o) { super(); const p = o.processorOptions; this.alive = true;
+    this.core = new AzMeterCore(sampleRate, p.coefs, p.taps, p.P); this.core.onBlock = m => this.port.postMessage(m);
+    this.port.onmessage = e => { if (e.data === 'stop') this.alive = false; }; }
+  process(inputs) { const inp = inputs[0] || []; this.core.process(inp, inp.length ? inp[0].length : 128); return this.alive; }
+}
+registerProcessor('az-meter', AzMeterProc);`;
+
+  // true peak of a buffer (linear), with the same interpolator the meter uses
+  function truePeak(x, sr = 48000) {
+    const t = tpTaps(), core = new AzMeterCore(sr, kFlat(kWeightCoefs(sr)), t.taps, t.P); let tp = 0;
+    core.blk = x.length + 1; core.process([x], x.length);
+    const pad = new Float32Array(t.P); core.process([pad], pad.length); // flush the interpolator
+    tp = core.ch[0].tp; return Math.max(tp, core.ch[0].sp);
+  }
+
+  // ---- loudness from 100 ms blocks (exact, for checking) ----
+  function lufsFromBlocks(z) {
+    const n = z.length, avg = (a, b) => { let s = 0; for (let i = a; i < b; i++) s += z[i]; return s / (b - a); };
+    const M = n >= 4 ? lk(avg(n - 4, n)) : -Infinity, S = n >= 30 ? lk(avg(n - 30, n)) : -Infinity;
+    const g = []; for (let j = 4; j <= n; j++) { const p = avg(j - 4, j); if (lk(p) > -70) g.push(p); }
+    let I = -Infinity;
+    if (g.length) {
+      const rel = lk(g.reduce((a, b) => a + b, 0) / g.length) - 10, g2 = g.filter(p => lk(p) > rel);
+      if (g2.length) I = lk(g2.reduce((a, b) => a + b, 0) / g2.length);
+    }
+    return { momentary: M, shortTerm: S, integrated: I };
+  }
+
+  // ---- streaming loudness: histogram gating so hours of listening cost nothing ----
+  const NB = 800, LMIN = -70, HN = 9000;
+  class Loudness {
+    constructor() { this.hM = new Float32Array(HN); this.hS = new Float32Array(HN); this.reset(); }
+    reset() {
+      this.z = new Float64Array(30); this.zi = 0; this.nb = 0;
+      this.ic = new Float64Array(NB); this.ip = new Float64Array(NB); this.lc = new Float64Array(NB); this.lp = new Float64Array(NB);
+      this.M = this.S = this.I = -Infinity; this.LRA = 0; this.tpMax = 0; this.spMax = 0; this.rms = -Infinity; this.crest = 0;
+      this.r3 = new Float64Array(3); this.p3 = new Float64Array(3); this.i3 = 0; this.nch = 0; this.hN = 0; this.hi = 0;
+    }
+    meanZ(n) { let s = 0; for (let i = 1; i <= n; i++) s += this.z[(this.zi - i + 30) % 30]; return s / n; }
+    push(m) {
+      const z = m.nch === 1 ? m.k[0] : m.k[0] + m.k[1];
+      this.nch = m.nch; this.z[this.zi] = z; this.zi = (this.zi + 1) % 30; this.nb++;
+      if (this.nb >= 4) {
+        const pm = this.meanZ(4); this.M = lk(pm);
+        if (this.M > LMIN) { const i = Math.min(NB - 1, Math.floor((this.M - LMIN) * 10)); this.ic[i]++; this.ip[i] += pm; this.I = Loudness.gated(this.ic, this.ip, 10).L; }
+        const ps = this.meanZ(Math.min(30, this.nb)); this.S = lk(ps);
+        if (this.nb >= 30 && this.S > LMIN) { const i = Math.min(NB - 1, Math.floor((this.S - LMIN) * 10)); this.lc[i]++; this.lp[i] += ps; this.LRA = Loudness.range(this.lc, this.lp); }
+      }
+      let sp = 0, tp = 0, r = 0;
+      for (let c = 0; c < m.nch; c++) { sp = Math.max(sp, m.sp[c]); tp = Math.max(tp, m.tp[c]); r += m.r[c] / m.nch; }
+      this.spMax = Math.max(this.spMax, sp); this.tpMax = Math.max(this.tpMax, tp); this.tpNow = tp;
+      this.r3[this.i3] = r; this.p3[this.i3] = sp; this.i3 = (this.i3 + 1) % 3;
+      const rr = (this.r3[0] + this.r3[1] + this.r3[2]) / 3, pp = Math.max(this.p3[0], this.p3[1], this.p3[2]);
+      this.rms = db10(rr); this.crest = rr > 1e-12 ? db20(pp) - this.rms : 0;
+      this.hM[this.hi] = this.M; this.hS[this.hi] = this.S; this.hi = (this.hi + 1) % HN; this.hN = Math.min(this.hN + 1, HN);
+    }
+    static gated(c, p, drop) {
+      let P = 0, C = 0; for (let i = 0; i < NB; i++) { P += p[i]; C += c[i]; }
+      if (!C) return { L: -Infinity, i0: 0 };
+      const rel = lk(P / C) - drop, i0 = Math.max(0, Math.ceil((rel - LMIN) * 10 - 0.5));
+      let P2 = 0, C2 = 0; for (let i = i0; i < NB; i++) { P2 += p[i]; C2 += c[i]; }
+      return { L: C2 ? lk(P2 / C2) : -Infinity, i0, C2 };
+    }
+    static range(c, p) { // EBU Tech 3342: 10th to 95th percentile of short-term values above the -20 LU gate
+      const g = Loudness.gated(c, p, 20); if (!g.C2) return 0;
+      let acc = 0, lo = null, hi = null;
+      for (let i = g.i0; i < NB; i++) { acc += c[i]; if (lo == null && acc >= 0.1 * g.C2) lo = i; if (hi == null && acc >= 0.95 * g.C2) { hi = i; break; } }
+      return hi == null || lo == null ? 0 : (hi - lo) / 10;
+    }
+  }
+
+  // ---- weighting curves (IEC 61672), dB ----
+  function aWeight(f) {
+    const f2 = f * f, ra = 12194 * 12194 * f2 * f2 / ((f2 + 20.6 * 20.6) * Math.sqrt((f2 + 107.7 * 107.7) * (f2 + 737.9 * 737.9)) * (f2 + 12194 * 12194));
+    return 20 * Math.log10(ra) + 2.0;
+  }
+  function cWeight(f) { const f2 = f * f, rc = 12194 * 12194 * f2 / ((f2 + 20.6 * 20.6) * (f2 + 12194 * 12194)); return 20 * Math.log10(rc) + 0.062; }
+
+  function correlation(L, R, n, off = 0) {
+    n = n || L.length; let lr = 0, ll = 0, rr = 0;
+    for (let i = off; i < off + n; i++) { const a = L[i], b = R[i]; lr += a * b; ll += a * a; rr += b * b; }
+    return ll > 0 && rr > 0 ? lr / Math.sqrt(ll * rr) : 0;
+  }
+
+  // fractional-octave bands on the base-2 grid around 1 kHz
+  function octaveBands(frac = 3, fmin = 20, fmax = 20000) {
+    const out = [], kmin = Math.ceil(Math.log2(fmin / 1.01 / 1000) * frac), kmax = Math.floor(Math.log2(fmax * 1.01 / 1000) * frac); // nominal edges, e.g. 25 Hz to 20 kHz
+    for (let k = kmin; k <= kmax; k++) { const fc = 1000 * Math.pow(2, k / frac), e = Math.pow(2, 1 / (2 * frac)); out.push({ fc, lo: fc / e, hi: fc * e }); }
+    return out;
+  }
+
+  // last trigger crossing in [start, end): fractional index, or -1. Hysteresis keeps noise from retriggering.
+  function findTrigger(buf, start, end, level, rising = true, hyst = 0.01) {
+    start = Math.max(1, start | 0); end = Math.min(buf.length, end | 0);
+    let armed = false, last = -1;
+    if (rising) {
+      const arm = level - hyst;
+      for (let i = start; i < end; i++) {
+        const b = buf[i];
+        if (b < arm) armed = true;
+        else if (armed && b >= level && buf[i - 1] < level) { const a = buf[i - 1]; last = i - 1 + (level - a) / (b - a); armed = false; }
+      }
+    } else {
+      const arm = level + hyst;
+      for (let i = start; i < end; i++) {
+        const b = buf[i];
+        if (b > arm) armed = true;
+        else if (armed && b <= level && buf[i - 1] > level) { const a = buf[i - 1]; last = i - 1 + (a - level) / (a - b); armed = false; }
+      }
+    }
+    return last;
+  }
+
+  // ---- YIN pitch (de Cheveigné and Kawahara 2002) with parabolic refinement on the difference function ----
+  let yinD = new Float64Array(2048), yinC = new Float64Array(2048);
+  function yin(x, sr, o = {}) {
+    const minF = o.minF || 50, maxF = o.maxF || 1500, th = o.threshold || 0.15;
+    const tMax = Math.min(Math.ceil(sr / minF), Math.floor((x.length - 2) / 2)), tMin = Math.max(2, Math.floor(sr / maxF));
+    const W = Math.min(o.W || 1024, x.length - tMax - 2);
+    if (tMax <= tMin || W < 16) return { freq: 0, conf: 0 };
+    if (yinD.length < tMax + 3) { yinD = new Float64Array(tMax + 3); yinC = new Float64Array(tMax + 3); }
+    const d = yinD, cm = yinC; d[0] = 0; cm[0] = 1; let run = 0;
+    for (let t = 1; t <= tMax + 1; t++) {
+      let s = 0; for (let j = 0; j < W; j++) { const v = x[j] - x[j + t]; s += v * v; }
+      d[t] = s; run += s; cm[t] = run > 0 ? s * t / run : 1;
+    }
+    let tau = -1;
+    for (let t = tMin; t <= tMax; t++) if (cm[t] < th) { while (t + 1 <= tMax && cm[t + 1] < cm[t]) t++; tau = t; break; }
+    if (tau < 0) { let best = Infinity; for (let t = tMin; t <= tMax; t++) if (cm[t] < best) { best = cm[t]; tau = t; } }
+    const a = d[tau - 1], b = d[tau], c = d[tau + 1], den = a - 2 * b + c;
+    const sh = den > 0 ? Math.max(-1, Math.min(1, 0.5 * (a - c) / den)) : 0;
+    return { freq: sr / (tau + sh), conf: Math.max(0, 1 - cm[tau]), tau: tau + sh };
+  }
+
+  // ---- Equalizer APO text (read only, for prediction) ----
+  const num = s => parseFloat(String(s).replace(',', '.'));
+  function parseEapo(text) {
+    const out = { preamps: [], filters: [], errors: [], notes: [], groups: ['ALL'] };
+    let chans = null;
+    String(text || '').split(/\r?\n/).forEach((raw, i) => {
+      const ln = i + 1, s = raw.replace(/#.*$/, '').trim(); if (!s) return;
+      let m;
+      if ((m = /^preamp\s*:\s*([-+]?[\d.,]+)\s*db/i.exec(s))) { out.preamps.push({ gain: num(m[1]), ch: chans, line: ln }); return; }
+      if ((m = /^channel\s*:\s*(.+)$/i.exec(s))) {
+        const t = m[1].trim().toUpperCase().split(/\s+/);
+        chans = t.includes('ALL') ? null : t; const key = chans ? chans.join(' ') : 'ALL';
+        if (!out.groups.includes(key)) out.groups.push(key); return;
+      }
+      if ((m = /^graphiceq\s*:\s*(.+)$/i.exec(s))) {
+        const pts = m[1].split(';').map(p => p.trim().split(/\s+/).map(num)).filter(p => p.length >= 2 && isFinite(p[0]) && isFinite(p[1]) && p[0] > 0).sort((a, b) => a[0] - b[0]);
+        if (pts.length) out.filters.push({ on: true, type: 'GEQ', pts, ch: chans, line: ln }); else out.errors.push({ line: ln, msg: 'GraphicEQ has no points' });
+        return;
+      }
+      if ((m = /^filter\s*\d*\s*:\s*(on|off)\s+(.*)$/i.exec(s))) {
+        const on = m[1].toUpperCase() === 'ON', t = /^([a-z]+)(?:\s+([\d.]+)\s*db\b)?\s*(.*)$/i.exec(m[2]);
+        if (!t) { out.errors.push({ line: ln, msg: 'Filter type missing' }); return; }
+        const type = t[1].toUpperCase(), rest = t[3], slope = t[2] ? num(t[2]) : null;
+        const fm = /\bfc\s+([-+]?[\d.,]+)\s*(khz|hz)?/i.exec(rest), gm = /\bgain\s+([-+]?[\d.,]+)\s*db/i.exec(rest), qm = /\bq\s+([\d.,]+)/i.exec(rest), bw = /\bbw\s+oct\s+([\d.,]+)/i.exec(rest);
+        const known = { PK: 1, PEQ: 1, MODAL: 1, LP: 1, HP: 1, LPQ: 1, HPQ: 1, BP: 1, NO: 1, AP: 1, LS: 1, HS: 1, LSC: 1, HSC: 1 };
+        if (!known[type]) { out.errors.push({ line: ln, msg: 'Filter type ' + type + ' is not in the preview' }); return; }
+        if (!fm) { out.errors.push({ line: ln, msg: 'Filter needs Fc' }); return; }
+        const fc = num(fm[1]) * (fm[2] && /k/i.test(fm[2]) ? 1000 : 1);
+        let q = qm ? num(qm[1]) : null;
+        if (q == null && bw) { const b = Math.pow(2, num(bw[1])); q = Math.sqrt(b) / (b - 1); }
+        const gain = gm ? num(gm[1]) : 0;
+        const ty = type === 'PEQ' || type === 'MODAL' ? 'PK' : type;
+        if ((ty === 'PK' || /^(LS|HS|LSC|HSC)$/.test(ty)) && !gm) { out.errors.push({ line: ln, msg: ty + ' needs Gain' }); return; }
+        if (!(fc > 0) || !isFinite(gain) || (q != null && !(q > 0))) { out.errors.push({ line: ln, msg: 'A number on this line is not valid' }); return; }
+        out.filters.push({ on, type: ty, fc, gain, q, slope, ch: chans, line: ln });
+        return;
+      }
+      if (/^(device|include|copy|delay|convolution|eval|stage|if|elseif|else|endif|loudnesscorrection)\b/i.test(s)) { out.notes.push({ line: ln, msg: s.split(/[:\s]/)[0] + ' is not part of the preview' }); return; }
+      out.errors.push({ line: ln, msg: 'Not understood' });
+    });
+    out.preamp = out.preamps.filter(p => p.ch == null).reduce((a, p) => a + p.gain, 0);
+    return out;
+  }
+
+  // RBJ cookbook biquads, normalised to a0 = 1
+  function biquad(f, sr) {
+    if (f._c && f._sr === sr) return f._c;
+    const ty = f.type; let fc = Math.min(f.fc, sr * 0.499), g = f.gain || 0;
+    const A = Math.pow(10, g / 40);
+    if (ty === 'LS') fc = fc * Math.pow(10, Math.abs(g) / 80); // corner to centre (approximate, as Equalizer APO's LS/HS)
+    if (ty === 'HS') fc = fc / Math.pow(10, Math.abs(g) / 80);
+    fc = Math.min(fc, sr * 0.499);
+    const w = 2 * Math.PI * fc / sr, cw = Math.cos(w), sw = Math.sin(w);
+    let q = f.q || Math.SQRT1_2;
+    let alpha = sw / (2 * q);
+    if (/^(LS|HS|LSC|HSC)$/.test(ty) && (f.slope || !f.q)) { const S = Math.min(1, (f.slope || 12) / 12); alpha = sw / 2 * Math.sqrt((A + 1 / A) * (1 / S - 1) + 2); }
+    let b0, b1, b2, a0, a1, a2;
+    switch (ty) {
+      case 'PK': b0 = 1 + alpha * A; b1 = -2 * cw; b2 = 1 - alpha * A; a0 = 1 + alpha / A; a1 = -2 * cw; a2 = 1 - alpha / A; break;
+      case 'LP': case 'LPQ': b0 = (1 - cw) / 2; b1 = 1 - cw; b2 = b0; a0 = 1 + alpha; a1 = -2 * cw; a2 = 1 - alpha; break;
+      case 'HP': case 'HPQ': b0 = (1 + cw) / 2; b1 = -(1 + cw); b2 = b0; a0 = 1 + alpha; a1 = -2 * cw; a2 = 1 - alpha; break;
+      case 'BP': b0 = alpha; b1 = 0; b2 = -alpha; a0 = 1 + alpha; a1 = -2 * cw; a2 = 1 - alpha; break;
+      case 'NO': b0 = 1; b1 = -2 * cw; b2 = 1; a0 = 1 + alpha; a1 = -2 * cw; a2 = 1 - alpha; break;
+      case 'AP': b0 = 1 - alpha; b1 = -2 * cw; b2 = 1 + alpha; a0 = 1 + alpha; a1 = -2 * cw; a2 = 1 - alpha; break;
+      case 'LS': case 'LSC': {
+        const r = 2 * Math.sqrt(A) * alpha;
+        b0 = A * ((A + 1) - (A - 1) * cw + r); b1 = 2 * A * ((A - 1) - (A + 1) * cw); b2 = A * ((A + 1) - (A - 1) * cw - r);
+        a0 = (A + 1) + (A - 1) * cw + r; a1 = -2 * ((A - 1) + (A + 1) * cw); a2 = (A + 1) + (A - 1) * cw - r; break;
+      }
+      case 'HS': case 'HSC': {
+        const r = 2 * Math.sqrt(A) * alpha;
+        b0 = A * ((A + 1) + (A - 1) * cw + r); b1 = -2 * A * ((A - 1) + (A + 1) * cw); b2 = A * ((A + 1) + (A - 1) * cw - r);
+        a0 = (A + 1) - (A - 1) * cw + r; a1 = 2 * ((A - 1) - (A + 1) * cw); a2 = (A + 1) - (A - 1) * cw - r; break;
+      }
+      default: b0 = 1; b1 = b2 = a1 = a2 = 0; a0 = 1;
+    }
+    f._sr = sr; f._c = { b0: b0 / a0, b1: b1 / a0, b2: b2 / a0, a1: a1 / a0, a2: a2 / a0 };
+    return f._c;
+  }
+  function bqMag2(c, f, sr) {
+    const w = 2 * Math.PI * f / sr, c1 = Math.cos(w), s1 = Math.sin(w), c2 = Math.cos(2 * w), s2 = Math.sin(2 * w);
+    const nr = c.b0 + c.b1 * c1 + c.b2 * c2, ni = -(c.b1 * s1 + c.b2 * s2), dr = 1 + c.a1 * c1 + c.a2 * c2, di = -(c.a1 * s1 + c.a2 * s2);
+    return (nr * nr + ni * ni) / (dr * dr + di * di);
+  }
+  function geqAt(pts, f) {
+    if (f <= pts[0][0]) return pts[0][1]; const n = pts.length; if (f >= pts[n - 1][0]) return pts[n - 1][1];
+    for (let i = 1; i < n; i++) if (f <= pts[i][0]) { const t = Math.log(f / pts[i - 1][0]) / Math.log(pts[i][0] / pts[i - 1][0]); return pts[i - 1][1] + t * (pts[i][1] - pts[i - 1][1]); }
+    return 0;
+  }
+  const inGroup = (ch, group) => !group || group === 'ALL' ? ch == null : ch == null || group.split(' ').some(t => ch.includes(t));
+  // combined predicted response in dB at frequency f; accepts parseEapo() output or a filter list
+  function filterResponse(filters, f, sr = 48000, group) {
+    let dbv = 0, list = filters;
+    if (filters && filters.filters) { list = filters.filters; for (const p of filters.preamps) if (inGroup(p.ch, group)) dbv += p.gain; }
+    for (const fl of list) {
+      if (!fl.on || !inGroup(fl.ch, group)) continue;
+      if (fl.type === 'GEQ') { dbv += geqAt(fl.pts, f); continue; }
+      dbv += 10 * Math.log10(bqMag2(biquad(fl, sr), f, sr));
+    }
+    return dbv;
+  }
+  // analog crossover magnitudes in dB: bw2/bw4 Butterworth, lr2/lr4 Linkwitz-Riley
+  function crossover(type, fc, f, highPass) {
+    const x = highPass ? f / fc : fc / f;
+    if (type === 'bw4') return 10 * Math.log10(Math.pow(x, 8) / (1 + Math.pow(x, 8)));
+    if (type === 'lr2') return 20 * Math.log10(x * x / (1 + x * x));
+    if (type === 'lr4') return 20 * Math.log10(Math.pow(x, 4) / (1 + Math.pow(x, 4)));
+    return 10 * Math.log10(Math.pow(x, 4) / (1 + Math.pow(x, 4)));
+  }
+
+  // ---- FFT (radix 2, in place) and windows ----
+  class FFT {
+    constructor(n) {
+      this.n = n; let lg = 0; while ((1 << lg) < n) lg++;
+      this.rev = new Uint32Array(n); for (let i = 0; i < n; i++) { let r = 0; for (let b = 0; b < lg; b++) r |= ((i >> b) & 1) << (lg - 1 - b); this.rev[i] = r; }
+      this.cs = new Float64Array(n / 2); this.sn = new Float64Array(n / 2);
+      for (let i = 0; i < n / 2; i++) { this.cs[i] = Math.cos(2 * Math.PI * i / n); this.sn[i] = -Math.sin(2 * Math.PI * i / n); }
+    }
+    run(re, im) {
+      const n = this.n, rev = this.rev, cs = this.cs, sn = this.sn;
+      for (let i = 0; i < n; i++) { const j = rev[i]; if (j > i) { let t = re[i]; re[i] = re[j]; re[j] = t; t = im[i]; im[i] = im[j]; im[j] = t; } }
+      for (let size = 2; size <= n; size <<= 1) {
+        const half = size >> 1, step = n / size;
+        for (let i = 0; i < n; i += size) for (let j = 0, k = 0; j < half; j++, k += step) {
+          const a = i + j, b = a + half, c = cs[k], s = sn[k];
+          const tr = re[b] * c - im[b] * s, ti = re[b] * s + im[b] * c;
+          re[b] = re[a] - tr; im[b] = im[a] - ti; re[a] += tr; im[a] += ti;
+        }
+      }
+    }
+  }
+  const WIN = {
+    hann: [0.5, 0.5], rect: [1], bh: [0.35875, 0.48829, 0.14128, 0.01168],
+    flat: [0.21557895, 0.41663158, 0.277263158, 0.083578947, 0.006947368],
+  };
+  function windowFn(type, n) {
+    const a = WIN[type] || WIN.hann, w = new Float32Array(n); let s = 0, s2 = 0;
+    for (let i = 0; i < n; i++) { let v = 0; for (let k = 0; k < a.length; k++) v += (k % 2 ? -1 : 1) * a[k] * Math.cos(2 * Math.PI * k * i / n); w[i] = v; s += v; s2 += v * v; }
+    return { w, sum: s, sum2: s2 };
+  }
+
+  const NOTE = ['C', 'C♯', 'D', 'D♯', 'E', 'F', 'F♯', 'G', 'G♯', 'A', 'A♯', 'B'];
+  function noteOf(f, aRef = 440) {
+    if (!(f > 0)) return null; const m = 69 + 12 * Math.log2(f / aRef), n = Math.round(m);
+    return { midi: n, name: NOTE[((n % 12) + 12) % 12], octave: Math.floor(n / 12) - 1, cents: (m - n) * 100 };
+  }
+
+  return { kWeightCoefs, kFlat, tpTaps, MeterCore: AzMeterCore, WORKLET_SRC, truePeak, lufsFromBlocks, Loudness, lk, db10, db20,
+    aWeight, cWeight, correlation, octaveBands, findTrigger, yin, parseEapo, biquad, filterResponse, crossover, FFT, windowFn, noteOf };
+})();
+
+const AZ_CSS = `
+.vctl{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:flex-end;margin-top:8px;font-size:13px}
+.vctl:empty{display:none}
+.azc{display:flex;flex-direction:column;gap:3px;color:var(--mute)}
+.azc b{font-weight:500;color:var(--ink);font-variant-numeric:tabular-nums}
+.vctl select,.vctl input[type=number]{min-height:32px;padding:0 8px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--ink);font:inherit}
+.vctl input[type=number]{width:84px}
+.vctl input[type=range]{width:130px;accent-color:var(--ink)}
+.vctl button{min-height:32px;padding:0 12px;border-radius:8px}
+.azk{flex-direction:row;align-items:center;gap:6px;min-height:32px;color:var(--ink)}
+.azt{flex-basis:100%}.azt textarea{width:100%;box-sizing:border-box;font:12px/1.45 ui-monospace,Consolas,monospace;background:var(--bg);color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:6px 8px;resize:vertical}
+.azs{flex-basis:100%;color:var(--mute);font-size:12px;white-space:pre-wrap}
+.azc[hidden],.azk[hidden],.vctl button[hidden]{display:none}
+`;
+if (typeof module === 'object' && module && module.exports) module.exports = { AZ, AZ_CSS };
+
+// ---------------------------------------------------------------------
+// Views, controls and audio plumbing (only when pasted into the page)
+// ---------------------------------------------------------------------
+if (typeof VIEWS !== 'undefined' && typeof VIEW_DRAW !== 'undefined' && typeof document !== 'undefined') (() => {
+  const N = 32768;
+  const A = {
+    src: null, actx: null, up: null, split: null, anL: null, anR: null, sink: null, meter: null, wl: new WeakMap(),
+    tdL: new Float32Array(N), tdR: new Float32Array(N), wA: new Float32Array(N), wB: new Float32Array(N),
+    mono: false, loud: new AZ.Loudness(), blocks: 0, meterKind: '', cfg: {}, active: null, mouse: null, layers: {}, st: {}, failed: null, err: null,
+  };
+  HLX.AZ = AZ;
+  const now = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
+  const DPR = () => Math.min(2, window.devicePixelRatio || 1);
+  const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
+  const minus = s => String(s).replace(/^-/, '−');
+  const fdb = (v, d = 1, plus) => !isFinite(v) || v < -200 ? '—' : (plus && v > 0 ? '+' : '') + minus(v.toFixed(d));
+  const fHz = f => f >= 1000 ? (f / 1000).toFixed(f >= 10000 ? 1 : 2).replace(/\.?0+$/, '') + ' kHz' : f.toFixed(f < 100 ? 1 : 0) + ' Hz';
+  const tickHz = f => f >= 1000 ? (f / 1000) + 'k' : String(f);
+  const panelC = () => dark() ? '#18171e' : '#ffffff';
+  const lineCol = () => dark() ? '#2a2833' : '#e3e0ea';
+  const TRACE = { green: '#2fd27a', amber: '#ffb020', cyan: '#33bfff', magenta: '#f05bd8', red: '#ff5a5a', ink: null };
+  const traceC = k => TRACE[k] || inkC();
+  const GOOD = '#2fa86b', WARN = '#d98a1c', BAD = '#e0523f';
+
+  // ---- settings ----
+  const DEF = {
+    azScope: { chan: 'L', mode: 'auto', edge: 'rise', level: 0, tb: 2, gainDb: 0, pos: 0.1, persist: 0, glow: false, color: 'green', lw: 1.5, grid: true, dc: true, hold: false },
+    azGonio: { mode: 'ms', draw: 'dots', persist: 0.6, zoom: 1, auto: true, win: 2048, avg: 0.3, color: 'green' },
+    azSpectrum: { chan: 'mid', size: 8192, win: 'hann', avg: 0.3, peak: true, decay: 12, mode: 'line', axis: 'log', weight: 'Z', tilt: 0, top: 0, range: 100 },
+    azSpectro: { mode: '2d', chan: 'mid', size: 4096, axis: 'log', cmap: 'inferno', floor: -100, ceil: -20, speed: 60 },
+    azLoud: { target: '-14', custom: -14, span: 60, autoReset: true },
+    azTuner: { range: 'normal', aref: 440, gate: 0.85 },
+    azPhase: { bands: 'oct', size: 16384, avg: 0.5 },
+    azSplit: { fc: 40, xo: 'bw2', subLp: true, chan: 'mid', size: 16384, avg: 1, eapo: '', eapoOn: true, group: 'ALL', showSub: true, showMains: true, showCurve: true, showAfter: true },
+  };
+  function cfg(id) {
+    if (!A.cfg[id]) { let s = {}; try { s = JSON.parse(store.get('az.' + id, '{}')) || {}; } catch (e) { s = {}; } A.cfg[id] = Object.assign({}, DEF[id], s); }
+    return A.cfg[id];
+  }
+  const save = id => store.set('az.' + id, JSON.stringify(A.cfg[id]));
+
+  // ---- audio graph ----
+  function connectAZ(node) {
+    if (!ctx || !node || A.failed === node) return;
+    if (A.src === node && A.actx === ctx && A.split) return;
+    disconnectAZ();
+    try {
+      A.actx = ctx; A.src = node;
+      const up = ctx.createGain(); up.gain.value = 1; up.channelCount = 2; up.channelCountMode = 'explicit'; up.channelInterpretation = 'speakers';
+      const sp = ctx.createChannelSplitter(2), aL = ctx.createAnalyser(), aR = ctx.createAnalyser();
+      aL.fftSize = N; aR.fftSize = N; aL.smoothingTimeConstant = 0; aR.smoothingTimeConstant = 0;
+      node.connect(up); up.connect(sp); sp.connect(aL, 0); sp.connect(aR, 1);
+      A.up = up; A.upIn = up; A.split = sp; A.anL = aL; A.anR = aR;
+      if (cfg('azLoud').autoReset) A.loud.reset();
+      A.blocks = 0; startMeter(node);
+    } catch (e) { A.err = e; A.failed = node; disconnectAZ(); } // stays quiet; the views say they cannot run
+  }
+  function disconnectAZ() {
+    for (const k of ['up', 'split', 'anL', 'anR', 'sink']) { if (A[k]) { try { A[k].disconnect(); } catch (e) {} A[k] = null; } }
+    if (A.meter) { try { if (A.meter.port) A.meter.port.postMessage('stop'); A.meter.onaudioprocess = null; A.meter.disconnect(); } catch (e) {} A.meter = null; }
+    if (A.src && A.inTap) { try { A.src.disconnect(A.inTap); } catch (e) {} }
+    if (A.src && A.upIn) { try { A.src.disconnect(A.upIn); } catch (e) {} }
+    A.upIn = null;
+    A.src = null; A.inTap = null;
+  }
+  function onBlock(m) { A.blocks++; A.mono = m.nch === 1; A.loud.push(m); }
+  function startMeter(node) {
+    const c = ctx, kc = AZ.kFlat(AZ.kWeightCoefs(c.sampleRate)), t = AZ.tpTaps();
+    // the sink is an analyser nobody reads: it pulls the meter without reaching the speakers
+    const sink = c.createAnalyser(); sink.fftSize = 32; A.sink = sink;
+    const make = () => {
+      if (A.src !== node || A.actx !== c) return;
+      const wn = new AudioWorkletNode(c, 'az-meter', { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1], channelCountMode: 'max', processorOptions: { coefs: kc, taps: Array.from(t.taps), P: t.P } });
+      wn.port.onmessage = e => onBlock(e.data); node.connect(wn); wn.connect(sink); A.meter = wn; A.inTap = wn; A.meterKind = 'worklet';
+    };
+    const fallback = () => {
+      if (A.src !== node || A.actx !== c || !c.createScriptProcessor) { A.meterKind = 'none'; return; }
+      const core = new AZ.MeterCore(c.sampleRate, kc, t.taps, t.P); core.onBlock = onBlock;
+      const sp = c.createScriptProcessor(4096, 2, 1);
+      sp.onaudioprocess = e => { const b = e.inputBuffer; core.process([b.getChannelData(0), b.getChannelData(1)], b.length); };
+      A.up.connect(sp); sp.connect(sink); A.meter = sp; A.meterKind = 'script';
+    };
+    if (c.audioWorklet && typeof AudioWorkletNode !== 'undefined') {
+      let p = A.wl.get(c);
+      if (!p) {
+        const url = URL.createObjectURL(new Blob([AZ.WORKLET_SRC()], { type: 'application/javascript' }));
+        p = c.audioWorklet.addModule(url); A.wl.set(c, p);
+      }
+      p.then(make).catch(fallback);
+    } else fallback();
+  }
+  function ready() {
+    if (running && ctx && srcNode && A.failed !== srcNode && (A.src !== srcNode || A.actx !== ctx)) connectAZ(srcNode);
+    return !!(running && A.anL && A.src === srcNode);
+  }
+  function fetchTD() { A.anL.getFloatTimeDomainData(A.tdL); A.anR.getFloatTimeDomainData(A.tdR); }
+  // latest n samples of a channel mode: returns the buffer to read from (samples N-n .. N-1)
+  function sig(mode, n) {
+    const L = A.tdL, R = A.tdR;
+    if (mode === 'L') return L; if (mode === 'R') return R;
+    const o = A.wA; for (let i = N - n; i < N; i++) o[i] = mode === 'side' || mode === 'S' ? (L[i] - R[i]) * 0.5 : (L[i] + R[i]) * 0.5;
+    return o;
+  }
+  const sr = () => (A.actx || ctx || { sampleRate: 48000 }).sampleRate;
+
+  // ---- spectrum engine (own FFT so the window can be chosen) ----
+  const fftCache = {}, winCache = {};
+  const fftFor = n => fftCache[n] || (fftCache[n] = new AZ.FFT(n));
+  const winFor = (t, n) => winCache[t + n] || (winCache[t + n] = AZ.windowFn(t, n));
+  function eng(key) { return A.st[key] || (A.st[key] = { n: 0, win: '' }); }
+  function engPrep(E, n, win) {
+    if (E.n === n && E.win === win) return;
+    E.n = n; E.win = win; E.fft = fftFor(n); const w = winFor(win, n); E.w = w.w; E.sw = w.sum; E.sw2 = w.sum2;
+    E.re = new Float32Array(n); E.im = new Float32Array(n); E.pw = new Float32Array(n / 2); E.fresh = true; E.maps = {};
+  }
+  // averaged amplitude-squared per bin (a full-scale sine reads 0 dB)
+  function engRun(E, buf, dt, tau) {
+    const n = E.n, off = N - n, re = E.re, im = E.im, w = E.w;
+    for (let i = 0; i < n; i++) { re[i] = buf[off + i] * w[i]; im[i] = 0; }
+    E.fft.run(re, im);
+    const k = 4 / (E.sw * E.sw), a = E.fresh || !(tau > 0) ? 1 : 1 - Math.exp(-dt / tau), pw = E.pw;
+    for (let b = 0; b < n / 2; b++) { const p = (re[b] * re[b] + im[b] * im[b]) * k; pw[b] += a * (p - pw[b]); }
+    E.fresh = false;
+  }
+  // per pixel column: bin range (k1 >= k0) or an interpolation point (k1 < 0)
+  function colMap(E, cols, axis, fmin, fmax) {
+    const key = cols + axis + fmin + '|' + fmax + '|' + sr(); if (E.maps[key]) return E.maps[key];
+    const df = sr() / E.n, k0 = new Int32Array(cols), k1 = new Int32Array(cols), fr = new Float32Array(cols), fcen = new Float32Array(cols);
+    const F = x => axis === 'log' ? fmin * Math.pow(fmax / fmin, x / cols) : fmin + (fmax - fmin) * x / cols;
+    for (let x = 0; x < cols; x++) {
+      const fa = F(x), fb = F(x + 1), ka = Math.ceil(fa / df), kb = Math.min(E.n / 2 - 1, Math.floor(fb / df)); fcen[x] = Math.sqrt(Math.max(fa, 1) * fb);
+      if (kb >= ka) { k0[x] = ka; k1[x] = kb; } else { const kf = fcen[x] / df; k0[x] = Math.min(E.n / 2 - 2, Math.floor(kf)); fr[x] = kf - k0[x]; k1[x] = -1; }
+    }
+    return (E.maps[key] = { k0, k1, fr, fcen, cols });
+  }
+  function colVal(pw, M, x, wl) {
+    const k1 = M.k1[x];
+    if (k1 >= 0) { let m = 0; for (let k = M.k0[x]; k <= k1; k++) { const v = wl ? pw[k] * wl[k] : pw[k]; if (v > m) m = v; } return m; }
+    const k = M.k0[x], f = M.fr[x], v = pw[k] + f * (pw[k + 1] - pw[k]); return wl ? v * wl[k] : v;
+  }
+
+  // ---- drawing helpers ----
+  function msg(g, W, H, t, y) { if (running && A.failed && A.failed === srcNode) t = 'This browser cannot run the analyzers on this source.'; g.fillStyle = muteC(); g.font = '15px ' + FONT; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(t, W / 2, y || H / 2); }
+  function layer(key, W, H) {
+    const d = DPR(), pw = Math.max(1, Math.round(W * d)), ph = Math.max(1, Math.round(H * d));
+    let L = A.layers[key];
+    if (!L) { const cv = document.createElement('canvas'); L = A.layers[key] = { cv, g: cv.getContext('2d') }; }
+    if (L.cv.width !== pw || L.cv.height !== ph) { L.cv.width = pw; L.cv.height = ph; }
+    L.g.setTransform(d, 0, 0, d, 0, 0); return L;
+  }
+  function fade(L, W, H, keep) {
+    const g = L.g; g.globalCompositeOperation = 'destination-out'; g.fillStyle = 'rgba(0,0,0,' + (1 - keep).toFixed(3) + ')';
+    g.fillRect(0, 0, W, H); g.globalCompositeOperation = 'source-over';
+  }
+  function freqGrid(g, x0, y0, w, h, axis, fmin, fmax, mute, line) {
+    g.strokeStyle = line; g.lineWidth = 1; g.fillStyle = mute; g.font = '11px ' + FONT; g.textAlign = 'center'; g.textBaseline = 'top';
+    const ticks = axis === 'log' ? [20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000] : [0, 2000, 4000, 6000, 8000, 10000, 12000, 14000, 16000, 18000, 20000, 22000];
+    for (const f of ticks) {
+      if (f < fmin || f > fmax) continue; const x = Math.round(fX(f, axis, fmin, fmax, x0, w)) + 0.5;
+      g.beginPath(); g.moveTo(x, y0); g.lineTo(x, y0 + h); g.stroke(); g.fillText(tickHz(f), x, y0 + h + 4);
+    }
+  }
+  const fX = (f, axis, fmin, fmax, x0, w) => axis === 'log' ? x0 + w * Math.log(Math.max(f, 1e-6) / fmin) / Math.log(fmax / fmin) : x0 + w * (f - fmin) / (fmax - fmin);
+  const xF = (x, axis, fmin, fmax, x0, w) => axis === 'log' ? fmin * Math.pow(fmax / fmin, (x - x0) / w) : fmin + (fmax - fmin) * (x - x0) / w;
+  function dbGrid(g, x0, y0, w, h, top, bot, step, mute, line, unit) {
+    g.strokeStyle = line; g.fillStyle = mute; g.font = '11px ' + FONT; g.textAlign = 'right'; g.textBaseline = 'middle';
+    for (let v = Math.ceil(bot / step) * step; v <= top; v += step) {
+      const y = Math.round(y0 + h * (top - v) / (top - bot)) + 0.5;
+      g.beginPath(); g.moveTo(x0, y); g.lineTo(x0 + w, y); g.stroke(); g.fillText(minus(v) + (unit || ''), x0 - 5, y);
+    }
+  }
+  function dt(id) { const t = now(), S = A.st['t' + id] || (A.st['t' + id] = { t }); const d = clamp((t - S.t) / 1000, 0.001, 0.25); S.t = t; return d; }
+  function noteLabel(f, aRef) { const n = AZ.noteOf(f, aRef || 440); return n ? n.name + n.octave + ' ' + (n.cents >= 0 ? '+' : '−') + Math.abs(Math.round(n.cents)) + '¢' : ''; }
+  function readout(g, x, y, lines, W) {
+    g.font = '12px ' + FONT; const w = Math.max(...lines.map(s => g.measureText(s).width)) + 14, h = lines.length * 16 + 8;
+    const bx = clamp(x + 12, 2, W - w - 2), by = Math.max(2, y - h - 8);
+    g.fillStyle = dark() ? 'rgba(24,23,30,.92)' : 'rgba(255,255,255,.92)'; g.strokeStyle = muteC(); g.lineWidth = 1;
+    g.fillRect(bx, by, w, h); g.strokeRect(bx + 0.5, by + 0.5, w - 1, h - 1);
+    g.fillStyle = inkC(); g.textAlign = 'left'; g.textBaseline = 'top'; lines.forEach((s, i) => g.fillText(s, bx + 7, by + 5 + i * 16));
+  }
+
+  // =====================================================================
+  // 1. Oscilloscope
+  // =====================================================================
+  function drawScope(g, W, H, st) {
+    const id = 'azScope', c = cfg(id); const d = dt(id);
+    if (!ready()) return msg(g, W, H, 'Start listening to see the waveform.');
+    const S = A.st.scope || (A.st.scope = { capA: new Float32Array(N + 4), capB: new Float32Array(N + 4), have: false, frac: 0, n: 0, status: '', armed: true, freq: 0, two: false });
+    const rate = sr(), nWin = Math.min(N - 64, Math.max(16, Math.round(c.tb * 10 * rate / 1000))), gain = Math.pow(10, c.gainDb / 20);
+    if (!c.hold) {
+      fetchTD();
+      const L = A.tdL, R = A.tdR, two = c.chan === 'LR';
+      let a, b = null;
+      if (c.chan === 'L' || two) a = L; else if (c.chan === 'R') a = R;
+      else { a = A.wA; for (let i = 0; i < N; i++) a[i] = c.chan === 'S' ? (L[i] - R[i]) * 0.5 : (L[i] + R[i]) * 0.5; }
+      if (two) b = R;
+      let mA = 0, mB = 0;
+      if (c.dc) { for (let i = 0; i < N; i++) mA += a[i]; mA /= N; if (b) { for (let i = 0; i < N; i++) mB += b[i]; mB /= N; } }
+      const pre = Math.round(c.pos * nWin), lvl = c.level / gain + mA, hy = 0.03 / gain;
+      let t = -1;
+      if (c.mode !== 'free') t = AZ.findTrigger(a, pre + 1, N - (nWin - pre) - 2, lvl, c.edge === 'rise', hy);
+      let start = -1;
+      if (t >= 0 && (c.mode !== 'single' || S.armed)) {
+        start = t - pre; S.status = c.mode === 'single' ? 'Captured. Press Arm for another.' : 'Triggered'; if (c.mode === 'single') S.armed = false;
+        const t2 = AZ.findTrigger(a, Math.max(1, Math.floor(t) - Math.round(rate / 20)), Math.floor(t), lvl, c.edge === 'rise', hy);
+        if (t2 > 0 && t - t2 > 4) { const f = rate / (t - t2); S.freq = S.freq && Math.abs(f / S.freq - 1) < 0.05 ? S.freq + 0.2 * (f - S.freq) : f; }
+      } else if (c.mode === 'free' || (c.mode === 'auto' && t < 0)) { start = N - nWin - 3; S.status = c.mode === 'free' ? 'Free run' : 'Auto: no trigger'; S.freq = 0; }
+      else S.status = c.mode === 'single' ? (S.armed ? 'Armed, waiting' : 'Captured. Press Arm for another.') : 'Waiting for trigger';
+      if (start >= 0) {
+        const s0 = Math.floor(start); S.frac = start - s0; S.n = nWin; S.two = !!b;
+        for (let i = 0; i < nWin + 3; i++) { S.capA[i] = a[s0 + i] - mA; if (b) S.capB[i] = b[s0 + i] - mB; }
+        S.have = true;
+      }
+    } else S.status = 'Frozen';
+    const left = 50, top = 22, w = Math.max(10, W - left - 12), h = Math.max(10, H - top - 30), mute = muteC(), ln = lineCol();
+    if (c.grid) {
+      g.strokeStyle = ln; g.lineWidth = 1;
+      for (let i = 0; i <= 10; i++) { const x = Math.round(left + w * i / 10) + 0.5; g.beginPath(); g.moveTo(x, top); g.lineTo(x, top + h); g.stroke(); }
+      for (let i = 0; i <= 8; i++) { const y = Math.round(top + h * i / 8) + 0.5; g.beginPath(); g.moveTo(left, y); g.lineTo(left + w, y); g.stroke(); }
+      g.strokeStyle = mute; g.globalAlpha = 0.5; g.beginPath(); g.moveTo(left, top + h / 2 + 0.5); g.lineTo(left + w, top + h / 2 + 0.5); g.stroke(); g.globalAlpha = 1;
+    }
+    g.fillStyle = mute; g.font = '11px ' + FONT; g.textAlign = 'right'; g.textBaseline = 'middle';
+    for (let i = 0; i <= 8; i += 2) g.fillText(minus(((1 - i / 4) / gain).toFixed(gain > 4 ? 3 : 2)), left - 5, top + h * i / 8);
+    const col = traceC(c.color), col2 = TRACE.magenta;
+    const yMid = top + h / 2, k = gain * h / 2;
+    const plot = (tg, buf) => {
+      const n = S.n, spp = n / w; tg.beginPath();
+      if (spp > 2) {
+        for (let x = 0; x < w; x++) {
+          const i0 = Math.floor(S.frac + x * spp), i1 = Math.min(n + 1, Math.floor(S.frac + (x + 1) * spp));
+          let mn = Infinity, mx = -Infinity; for (let i = i0; i <= i1; i++) { const v = buf[i]; if (v < mn) mn = v; if (v > mx) mx = v; }
+          const ya = clamp(yMid - mx * k, top, top + h), yb = clamp(yMid - mn * k, top, top + h);
+          if (x === 0) tg.moveTo(left + x, ya); else tg.lineTo(left + x, ya); tg.lineTo(left + x, yb + 0.5);
+        }
+      } else {
+        for (let i = 0; i <= n + 1; i++) { const x = left + (i - S.frac) * w / n; if (x < left - 1 || x > left + w + 1) continue; const y = clamp(yMid - buf[i] * k, top, top + h); i ? tg.lineTo(x, y) : tg.moveTo(x, y); }
+      }
+      tg.stroke();
+    };
+    if (S.have) {
+      let tg = g, L = null;
+      if (c.persist > 0) { L = layer('scope', W, H); fade(L, W, H, Math.pow(c.persist, d * 60)); tg = L.g; }
+      tg.lineWidth = c.lw; tg.lineJoin = 'round';
+      if (c.glow) { tg.shadowBlur = 8; tg.shadowColor = col; }
+      tg.strokeStyle = col; plot(tg, S.capA);
+      if (S.two) { tg.strokeStyle = col2; if (c.glow) tg.shadowColor = col2; plot(tg, S.capB); }
+      tg.shadowBlur = 0;
+      if (L) g.drawImage(L.cv, 0, 0, W, H);
+    }
+    if (c.mode !== 'free') {
+      const y = clamp(yMid - c.level * h / 2, top, top + h), x = left + w * c.pos;
+      g.strokeStyle = WARN; g.setLineDash([4, 4]); g.lineWidth = 1; g.beginPath(); g.moveTo(left, y); g.lineTo(left + w, y); g.stroke(); g.setLineDash([]);
+      g.fillStyle = WARN; g.beginPath(); g.moveTo(x - 5, top - 8); g.lineTo(x + 5, top - 8); g.lineTo(x, top - 1); g.fill();
+    }
+    g.fillStyle = mute; g.font = '12px ' + FONT; g.textBaseline = 'top'; g.textAlign = 'left';
+    const chName = { L: 'Left', R: 'Right', LR: 'Left (green) and right (pink)', M: 'Mid', S: 'Side' }[c.chan];
+    g.fillText(c.tb + ' ms per division · ' + (0.25 / gain).toFixed(3) + ' of full scale per division · ' + chName, left, top + h + 8);
+    g.textAlign = 'right'; g.fillStyle = inkC();
+    g.fillText((S.freq > 0 && S.status === 'Triggered' ? fHz(S.freq) + ' · ' : '') + S.status, left + w, 4);
+    if (A.mouse && A.mouse.x > left && A.mouse.x < left + w && A.mouse.y > top && A.mouse.y < top + h) {
+      const tms = (A.mouse.x - left) / w * c.tb * 10 - c.pos * c.tb * 10, v = (yMid - A.mouse.y) / k;
+      readout(g, A.mouse.x, A.mouse.y, [(tms >= 0 ? '+' : '−') + Math.abs(tms).toFixed(2) + ' ms from trigger', minus(v.toFixed(3)) + ' (' + fdb(AZ.db20(Math.abs(v))) + ' dBFS)'], W);
+    }
+  }
+
+  // =====================================================================
+  // 2. Goniometer and correlation
+  // =====================================================================
+  function drawGonio(g, W, H, st) {
+    const id = 'azGonio', c = cfg(id), d = dt(id);
+    if (!ready()) return msg(g, W, H, 'Start listening to see the stereo image.');
+    fetchTD();
+    const S = A.st.gonio || (A.st.gonio = { ag: 0.1, lr: 0, ll: 0, rr: 0, mm: 0, ss: 0, init: false });
+    const L = A.tdL, R = A.tdR, n = c.win, o = N - n;
+    let pk = 0, lr = 0, ll = 0, rr = 0, mm = 0, ss = 0;
+    for (let i = o; i < N; i++) { const a = L[i], b = R[i], m = a + b, s = a - b; lr += a * b; ll += a * a; rr += b * b; mm += m * m; ss += s * s; const p = a < 0 ? -a : a, q = b < 0 ? -b : b; if (p > pk) pk = p; if (q > pk) pk = q; }
+    const al = S.init ? 1 - Math.exp(-d / Math.max(0.02, c.avg)) : 1; S.init = true;
+    S.lr += al * (lr / n - S.lr); S.ll += al * (ll / n - S.ll); S.rr += al * (rr / n - S.rr); S.mm += al * (mm / n - S.mm); S.ss += al * (ss / n - S.ss);
+    S.ag = pk > S.ag ? pk : Math.max(1e-4, S.ag * Math.exp(-d / 1.5));
+    const barH = 46, side = Math.max(40, Math.min(W - 20, H - barH - 26)), R0 = side / 2, cx = W / 2, cy = 10 + R0;
+    const scale = (c.auto ? 0.92 / S.ag : 1) * c.zoom * R0, mute = muteC(), ln = lineCol();
+    g.strokeStyle = ln; g.lineWidth = 1;
+    if (c.mode === 'ms') {
+      g.beginPath(); g.moveTo(cx - R0, cy); g.lineTo(cx + R0, cy); g.moveTo(cx, cy - R0); g.lineTo(cx, cy + R0);
+      const r = R0 * Math.SQRT1_2; g.moveTo(cx - r, cy - r); g.lineTo(cx + r, cy + r); g.moveTo(cx + r, cy - r); g.lineTo(cx - r, cy + r); g.stroke();
+      g.beginPath(); g.arc(cx, cy, R0, 0, 7); g.stroke();
+      g.fillStyle = mute; g.font = '12px ' + FONT; g.textAlign = 'center'; g.textBaseline = 'middle';
+      g.fillText('M', cx, cy - R0 - 0); g.fillText('L', cx - r - 8, cy - r - 8); g.fillText('R', cx + r + 8, cy - r - 8); g.fillText('+S', cx - R0 - 12, cy); g.fillText('−S', cx + R0 + 12, cy);
+    } else {
+      g.strokeRect(cx - R0 + 0.5, cy - R0 + 0.5, side - 1, side - 1); g.beginPath(); g.moveTo(cx - R0, cy); g.lineTo(cx + R0, cy); g.moveTo(cx, cy - R0); g.lineTo(cx, cy + R0); g.stroke();
+      g.fillStyle = mute; g.font = '12px ' + FONT; g.textAlign = 'center'; g.textBaseline = 'top'; g.fillText('Left →', cx + R0 - 24, cy + 4);
+      g.textAlign = 'left'; g.fillText('Right ↑', cx + 4, cy - R0 + 2);
+    }
+    let tg = g, Ly = null;
+    if (c.persist > 0) { Ly = layer('gonio', W, H); fade(Ly, W, H, Math.pow(c.persist, d * 60)); tg = Ly.g; }
+    const col = traceC(c.color), step = Math.max(1, Math.floor(n / 2048)), q = Math.SQRT1_2;
+    tg.fillStyle = col; tg.strokeStyle = col; tg.lineWidth = 1; tg.globalAlpha = c.draw === 'dots' ? 0.85 : 0.7;
+    if (c.draw === 'lines') tg.beginPath();
+    for (let i = o, j = 0; i < N; i += step, j++) {
+      const a = L[i], b = R[i]; let x, y;
+      if (c.mode === 'ms') { x = (b - a) * q; y = (a + b) * q; } else { x = a; y = b; }
+      x = clamp(cx + x * scale, cx - R0, cx + R0); y = clamp(cy - y * scale, cy - R0, cy + R0);
+      if (c.draw === 'lines') { j ? tg.lineTo(x, y) : tg.moveTo(x, y); } else tg.fillRect(x - 0.75, y - 0.75, 1.5, 1.5);
+    }
+    if (c.draw === 'lines') tg.stroke();
+    tg.globalAlpha = 1;
+    if (Ly) g.drawImage(Ly.cv, 0, 0, W, H);
+    // correlation bar
+    const corr = S.ll > 1e-12 && S.rr > 1e-12 ? S.lr / Math.sqrt(S.ll * S.rr) : 0, bw = Math.min(W - 80, 520), bx = (W - bw) / 2, by = H - barH + 4;
+    g.strokeStyle = mute; g.lineWidth = 1; g.strokeRect(bx + 0.5, by + 0.5, bw, 12);
+    g.fillStyle = corr > 0.3 ? GOOD : corr >= 0 ? WARN : BAD;
+    const zx = bx + bw / 2, cxv = bx + bw * (corr + 1) / 2; g.fillRect(Math.min(zx, cxv), by + 2, Math.abs(cxv - zx), 9);
+    g.fillStyle = mute; g.font = '11px ' + FONT; g.textAlign = 'center'; g.textBaseline = 'top';
+    g.fillText('−1', bx, by + 15); g.fillText('0', zx, by + 15); g.fillText('+1', bx + bw, by + 15);
+    const bal = S.ll > 1e-12 && S.rr > 1e-12 ? 10 * Math.log10(S.ll / S.rr) : 0, width = S.mm + S.ss > 1e-12 ? 100 * S.ss / (S.mm + S.ss) : 0;
+    g.fillStyle = inkC(); g.font = '13px ' + FONT; g.textAlign = 'left'; g.textBaseline = 'top';
+    g.fillText('Correlation ' + (corr >= 0 ? '+' : '−') + Math.abs(corr).toFixed(2), 10, 8);
+    g.fillStyle = mute; g.font = '12px ' + FONT;
+    g.fillText('Balance ' + (Math.abs(bal) < 0.05 ? 'centred' : Math.abs(bal).toFixed(1) + ' dB to the ' + (bal > 0 ? 'left' : 'right')), 10, 28);
+    g.fillText('Width ' + width.toFixed(0) + '% side', 10, 46);
+    if (A.mono) g.fillText('Mono source', 10, 64);
+  }
+
+  // =====================================================================
+  // 3. Spectrum analyzer
+  // =====================================================================
+  function weightTable(E, wt, tilt) {
+    const key = wt + '|' + tilt + '|' + sr() + '|' + E.n; if (E.wKey === key) return E.wl;
+    E.wKey = key; if (wt === 'Z' && !tilt) { E.wl = null; return null; }
+    const df = sr() / E.n, wl = new Float32Array(E.n / 2);
+    for (let k = 0; k < E.n / 2; k++) { const f = Math.max(k * df, 1); wl[k] = Math.pow(10, (wDb(wt, f) + tilt * Math.log2(f / 1000)) / 10); }
+    return (E.wl = wl);
+  }
+  const wDb = (wt, f) => wt === 'A' ? AZ.aWeight(f) : wt === 'C' ? AZ.cWeight(f) : 0;
+  function bandMap(E, frac) {
+    const key = 'b' + frac + '|' + sr(); if (E.maps[key]) return E.maps[key];
+    const df = sr() / E.n, bands = AZ.octaveBands(frac, 20, Math.min(20000, sr() * 0.45)), k0 = [], k1 = [], sc = [];
+    for (const b of bands) {
+      const ka = Math.ceil(b.lo / df), kb = Math.floor(b.hi / df - 1e-9);
+      if (kb >= ka) { k0.push(ka); k1.push(kb); sc.push(1); } else { const k = Math.round(b.fc / df); k0.push(k); k1.push(k); sc.push(Math.min(1, (b.hi - b.lo) / df)); }
+    }
+    return (E.maps[key] = { bands, k0, k1, sc, v: new Float32Array(bands.length), pk: new Float32Array(bands.length).fill(-300) });
+  }
+  function drawSpectrum(g, W, H, st) {
+    const id = 'azSpectrum', c = cfg(id), d = dt(id);
+    if (!ready()) return msg(g, W, H, 'Start listening to see the spectrum.');
+    fetchTD();
+    const E = eng('spec'); engPrep(E, c.size, c.win); engRun(E, sig(c.chan, c.size), d, c.avg);
+    const left = 50, top = 22, w = Math.max(10, W - left - 14), h = Math.max(10, H - top - 34), mute = muteC(), ln = lineCol(), ink = inkC();
+    const fmin = c.axis === 'log' ? 20 : 0, fmax = Math.min(20000, sr() / 2), topDb = c.top, bot = c.top - c.range;
+    const Y = v => top + h * (topDb - v) / (topDb - bot);
+    freqGrid(g, left, top, w, h, c.axis, fmin, fmax, mute, ln); dbGrid(g, left, top, w, h, topDb, bot, c.range > 80 ? 20 : 10, mute, ln);
+    const wl = weightTable(E, c.weight, c.tilt), col = traceC('cyan'), decay = c.decay * d;
+    let cur = null;
+    if (c.mode === 'line') {
+      const cols = Math.max(1, Math.floor(w)), M = colMap(E, cols, c.axis, Math.max(fmin, 1e-3), fmax);
+      if (!E.pkc || E.pkc.length !== cols) { E.pkc = new Float32Array(cols).fill(-300); E.vc = new Float32Array(cols); }
+      for (let x = 0; x < cols; x++) { const v = AZ.db10(colVal(E.pw, M, x, wl)); E.vc[x] = v; E.pkc[x] = Math.max(v, E.pkc[x] - decay); }
+      g.beginPath(); g.moveTo(left, top + h);
+      for (let x = 0; x < cols; x++) g.lineTo(left + x + 0.5, clamp(Y(E.vc[x]), top, top + h));
+      g.lineTo(left + cols, top + h); g.closePath(); g.globalAlpha = 0.18; g.fillStyle = col; g.fill(); g.globalAlpha = 1;
+      g.beginPath(); for (let x = 0; x < cols; x++) { const y = clamp(Y(E.vc[x]), top, top + h); x ? g.lineTo(left + x + 0.5, y) : g.moveTo(left + 0.5, y); }
+      g.strokeStyle = col; g.lineWidth = 1.5; g.stroke();
+      if (c.peak) { g.beginPath(); for (let x = 0; x < cols; x++) { const y = clamp(Y(E.pkc[x]), top, top + h); x ? g.lineTo(left + x + 0.5, y) : g.moveTo(left + 0.5, y); } g.strokeStyle = WARN; g.lineWidth = 1; g.stroke(); }
+      if (A.mouse && A.mouse.x >= left && A.mouse.x < left + cols) { const x = Math.floor(A.mouse.x - left); cur = { f: M.fcen[x], v: E.vc[x], pk: E.pkc[x] }; }
+    } else {
+      const frac = c.mode === 'third' ? 3 : 24, B = bandMap(E, frac), kB = E.sw * E.sw / (E.n * E.sw2);
+      for (let i = 0; i < B.bands.length; i++) {
+        let s = 0; for (let k = B.k0[i]; k <= B.k1[i]; k++) s += E.pw[k];
+        const f = B.bands[i].fc, v = AZ.db10(s * kB * B.sc[i]) + wDb(c.weight, f) + c.tilt * Math.log2(f / 1000);
+        B.v[i] = v; B.pk[i] = Math.max(v, B.pk[i] - decay);
+      }
+      if (frac === 3) {
+        g.fillStyle = col;
+        for (let i = 0; i < B.bands.length; i++) {
+          const b = B.bands[i], xa = fX(Math.max(b.lo, fmin || 1), c.axis, fmin, fmax, left, w) + 1, xb = fX(Math.min(b.hi, fmax), c.axis, fmin, fmax, left, w) - 1, y = clamp(Y(B.v[i]), top, top + h);
+          if (xb > xa) { g.globalAlpha = 0.75; g.fillRect(xa, y, xb - xa, top + h - y); g.globalAlpha = 1; }
+          if (c.peak) { const py = clamp(Y(B.pk[i]), top, top + h); g.fillStyle = WARN; g.fillRect(xa, py - 1, Math.max(1, xb - xa), 2); g.fillStyle = col; }
+        }
+      } else {
+        g.beginPath(); B.bands.forEach((b, i) => { const x = fX(b.fc, c.axis, fmin, fmax, left, w), y = clamp(Y(B.v[i]), top, top + h); i ? g.lineTo(x, y) : g.moveTo(x, y); });
+        g.strokeStyle = col; g.lineWidth = 1.5; g.stroke();
+        if (c.peak) { g.beginPath(); B.bands.forEach((b, i) => { const x = fX(b.fc, c.axis, fmin, fmax, left, w), y = clamp(Y(B.pk[i]), top, top + h); i ? g.lineTo(x, y) : g.moveTo(x, y); }); g.strokeStyle = WARN; g.lineWidth = 1; g.stroke(); }
+      }
+      if (A.mouse && A.mouse.x >= left && A.mouse.x <= left + w) {
+        const f = xF(A.mouse.x, c.axis, fmin, fmax, left, w), i = B.bands.findIndex(b => f >= b.lo && f < b.hi);
+        if (i >= 0) cur = { f, v: B.v[i], pk: B.pk[i], band: B.bands[i] };
+      }
+    }
+    g.fillStyle = mute; g.font = '12px ' + FONT; g.textAlign = 'left'; g.textBaseline = 'top';
+    const wn = { hann: 'Hann', bh: 'Blackman-Harris', flat: 'flat-top', rect: 'rectangular' }[c.win];
+    g.fillText('dB' + (c.weight === 'Z' ? 'FS' : '(' + c.weight + ')') + (c.tilt ? ', tilted ' + c.tilt + ' dB per octave' : '') + ' · ' + c.size + '-point FFT, ' + wn + ' window, ' + (sr() / c.size).toFixed(1) + ' Hz per bin', left, 4);
+    if (cur && A.mouse.y > top && A.mouse.y < top + h) {
+      g.strokeStyle = mute; g.setLineDash([3, 3]); g.beginPath(); g.moveTo(A.mouse.x + 0.5, top); g.lineTo(A.mouse.x + 0.5, top + h); g.stroke(); g.setLineDash([]);
+      const lines = [cur.band ? 'Band ' + fHz(cur.band.fc) : fHz(cur.f) + '  ' + noteLabel(cur.f, st.aRef), 'Level ' + fdb(cur.v) + ' dB'];
+      if (c.peak) lines.push('Peak ' + fdb(cur.pk) + ' dB');
+      readout(g, A.mouse.x, A.mouse.y, lines, W);
+    }
+  }
+
+  // =====================================================================
+  // 4. Spectrogram and 3D waterfall
+  // =====================================================================
+  const CMAPS = {
+    inferno: [[0, 0, 4], [40, 11, 84], [101, 21, 110], [159, 42, 99], [212, 72, 66], [245, 125, 21], [250, 193, 39], [252, 255, 164]],
+    viridis: [[68, 1, 84], [72, 40, 120], [62, 74, 137], [49, 104, 142], [38, 130, 142], [31, 158, 137], [53, 183, 121], [109, 205, 89], [180, 222, 44], [253, 231, 37]],
+    ocean: [[0, 0, 0], [8, 29, 88], [37, 52, 148], [34, 94, 168], [29, 145, 192], [65, 182, 196], [127, 205, 187], [199, 233, 180], [255, 255, 255]],
+    fire: [[0, 0, 0], [110, 0, 0], [220, 40, 0], [255, 140, 0], [255, 220, 60], [255, 255, 255]],
+    rainbow: [[0, 0, 0], [48, 18, 59], [70, 107, 227], [40, 187, 236], [50, 241, 152], [164, 252, 60], [251, 185, 56], [228, 70, 10], [122, 4, 3]],
+    grey: [[0, 0, 0], [255, 255, 255]],
+  };
+  const lutCache = {};
+  function lut(name) {
+    if (lutCache[name]) return lutCache[name];
+    const st = CMAPS[name] || CMAPS.inferno, L = new Uint8ClampedArray(256 * 3);
+    for (let i = 0; i < 256; i++) { const t = i / 255 * (st.length - 1), a = Math.floor(Math.min(t, st.length - 2)), f = t - a; for (let k = 0; k < 3; k++) L[i * 3 + k] = st[a][k] + f * (st[a + 1][k] - st[a][k]); }
+    return (lutCache[name] = L);
+  }
+  function drawSpectro(g, W, H, st) {
+    const id = 'azSpectro', c = cfg(id), d = dt(id);
+    if (!ready()) return msg(g, W, H, 'Start listening to fill the spectrogram.');
+    fetchTD();
+    const E = eng('sgram'); engPrep(E, c.size, 'hann'); engRun(E, sig(c.chan, c.size), d, 0);
+    const left = 50, top = 22, w = Math.max(10, Math.floor(W - left - 14)), h = Math.max(10, Math.floor(H - top - 34)), mute = muteC(), ln = lineCol();
+    const fmin = c.axis === 'log' ? 20 : 0, fmax = Math.min(20000, sr() / 2), L = lut(c.cmap), span = Math.max(1, c.ceil - c.floor);
+    const S = A.st.sgram || (A.st.sgram = { acc: 0 });
+    if (c.mode === '2d') {
+      const key = w + 'x' + h + c.axis + c.size + c.chan;
+      if (S.key !== key) {
+        S.key = key; S.cv = document.createElement('canvas'); S.cv.width = w; S.cv.height = h; S.g = S.cv.getContext('2d');
+        S.g.fillStyle = '#000'; S.g.fillRect(0, 0, w, h); S.col = S.g.createImageData(1, h); S.M = colMap(E, h, c.axis, Math.max(fmin, 1e-3), fmax);
+      }
+      S.acc += d * c.speed; let k = Math.min(8, Math.floor(S.acc)); S.acc -= k; if (S.acc > 8) S.acc = 0;
+      if (k > 0) {
+        const px = S.col.data;
+        for (let r = 0; r < h; r++) {
+          const v = AZ.db10(colVal(E.pw, S.M, h - 1 - r, null)), t = clamp(Math.round((v - c.floor) / span * 255), 0, 255), o = r * 4;
+          px[o] = L[t * 3]; px[o + 1] = L[t * 3 + 1]; px[o + 2] = L[t * 3 + 2]; px[o + 3] = 255;
+        }
+        S.g.drawImage(S.cv, -k, 0);
+        for (let j = 0; j < k; j++) S.g.putImageData(S.col, w - 1 - j, 0);
+      }
+      g.imageSmoothingEnabled = false; g.drawImage(S.cv, left, top, w, h); g.imageSmoothingEnabled = true;
+      // frequency labels on the left, time underneath
+      g.fillStyle = mute; g.font = '11px ' + FONT; g.textAlign = 'right'; g.textBaseline = 'middle';
+      const ticks = c.axis === 'log' ? [50, 100, 200, 500, 1000, 2000, 5000, 10000] : [2000, 6000, 10000, 14000, 18000];
+      for (const f of ticks) if (f > fmin && f < fmax) { const y = top + h - (fX(f, c.axis, fmin, fmax, 0, h)); g.fillText(tickHz(f), left - 5, y); g.fillRect(left - 3, Math.round(y), 3, 1); }
+      g.textAlign = 'center'; g.textBaseline = 'top';
+      const secs = w / c.speed; for (let s = 0; s <= secs; s += secs > 20 ? 5 : secs > 8 ? 2 : 1) { const x = left + w - s * c.speed; g.fillText(s ? s + ' s ago' : 'now', x, top + h + 4); }
+    } else {
+      const K = 160, M = 48, key = 'w' + c.axis + c.size;
+      if (S.wKey !== key) { S.wKey = key; S.ring = new Float32Array(M * K).fill(-300); S.ri = 0; S.wM = colMap(E, K, c.axis, Math.max(fmin, 1e-3), fmax); }
+      S.acc += d * c.speed / 6;
+      if (S.acc >= 1) { S.acc = Math.min(S.acc - 1, 2); const o = S.ri * K; for (let i = 0; i < K; i++) S.ring[o + i] = AZ.db10(colVal(E.pw, S.wM, i, null)); S.ri = (S.ri + 1) % M; }
+      const depthX = w * 0.25, depthY = h * 0.45, fw = w - depthX, fh = h - depthY, bg = panelC();
+      g.lineWidth = 1;
+      for (let j = M - 1; j >= 0; j--) { // oldest at the back
+        const idx = (S.ri - 1 - j + 2 * M) % M, o = idx * K, t = j / (M - 1), ox = left + depthX * t, oy = top + depthY * (1 - t);
+        g.beginPath(); g.moveTo(ox, oy + fh);
+        let lv = 0;
+        for (let i = 0; i < K; i++) { const v = clamp((S.ring[o + i] - c.floor) / span, 0, 1); if (v > lv) lv = v; g.lineTo(ox + fw * i / (K - 1), oy + fh - v * fh * 0.95); }
+        g.lineTo(ox + fw, oy + fh); g.closePath(); g.fillStyle = bg; g.fill();
+        const q = Math.round(clamp(0.35 + lv * 0.65, 0, 1) * 255); g.strokeStyle = 'rgb(' + L[q * 3] + ',' + L[q * 3 + 1] + ',' + L[q * 3 + 2] + ')'; g.globalAlpha = 0.35 + 0.65 * (1 - t); g.stroke(); g.globalAlpha = 1;
+      }
+      freqGrid(g, left, top + depthY, fw, fh - 0.01, c.axis, fmin, fmax, mute, 'rgba(0,0,0,0)');
+      g.fillStyle = mute; g.font = '11px ' + FONT; g.textAlign = 'left'; g.textBaseline = 'bottom'; g.fillText('older', left + depthX + 4, top + 12);
+    }
+    g.fillStyle = mute; g.font = '12px ' + FONT; g.textAlign = 'left'; g.textBaseline = 'top';
+    g.fillText('Colour runs from ' + minus(c.floor) + ' dB (dark) to ' + minus(c.ceil) + ' dB (bright)', left, 4);
+  }
+
+  // =====================================================================
+  // 5. Loudness (EBU R128 / BS.1770-4)
+  // =====================================================================
+  const target = c => c.target === 'custom' ? +c.custom : +c.target;
+  function drawLoud(g, W, H, st) {
+    const id = 'azLoud', c = cfg(id), Lo = A.loud, mute = muteC(), ink = inkC(), tg = target(c);
+    if (running && ctx && srcNode && A.failed !== srcNode && (A.src !== srcNode || A.actx !== ctx)) connectAZ(srcNode);
+    if (!Lo.nb) {
+      msg(g, W, H, running ? (A.meterKind === 'none' ? 'This browser cannot run the loudness meter.' : 'Measuring… the first reading comes after 0.4 s.') : 'Start listening to measure loudness.'); return;
+    }
+    const colFor = v => !isFinite(v) ? mute : Math.abs(v - tg) <= 1 ? GOOD : v > tg ? (v > tg + 3 ? BAD : WARN) : ink;
+    const tiles = [['Momentary (0.4 s)', Lo.M], ['Short-term (3 s)', Lo.S], ['Integrated (whole run)', Lo.I]], tw = (W - 20) / 3;
+    tiles.forEach(([lab, v], i) => {
+      const x = 10 + i * tw; g.fillStyle = mute; g.font = '12px ' + FONT; g.textAlign = 'left'; g.textBaseline = 'top'; g.fillText(lab, x, 6);
+      g.fillStyle = colFor(v); g.font = '600 ' + Math.round(clamp(W / 18, 26, 46)) + 'px ' + FONT; g.fillText(fdb(v), x, 22);
+      const vw = g.measureText(fdb(v)).width; g.fillStyle = mute; g.font = '13px ' + FONT; g.fillText('LUFS', x + vw + 6, 34);
+    });
+    g.fillStyle = mute; g.font = '13px ' + FONT; g.textAlign = 'left';
+    const diff = Lo.I - tg;
+    g.fillText(isFinite(Lo.I) ? 'Integrated is ' + (Math.abs(diff) < 0.05 ? 'on' : Math.abs(diff).toFixed(1) + ' LU ' + (diff > 0 ? 'above' : 'below')) + ' the ' + minus(tg) + ' LUFS target' : 'Integrated needs sound above −70 LUFS', 10 + 2 * tw, 76);
+    const secs = Lo.nb / 10, mm = Math.floor(secs / 60), ss = Math.floor(secs % 60);
+    const small = [['Range (LRA)', Lo.LRA.toFixed(1) + ' LU'], ['True peak max', fdb(AZ.db20(Lo.tpMax)) + ' dBTP'], ['Sample peak max', fdb(AZ.db20(Lo.spMax)) + ' dBFS'],
+      ['RMS (0.3 s)', fdb(Lo.rms) + ' dBFS'], ['Crest factor', Lo.crest.toFixed(1) + ' dB'], ['Measured for', mm + ':' + String(ss).padStart(2, '0')]];
+    const sw = (W - 20) / small.length;
+    small.forEach(([lab, v], i) => {
+      const x = 10 + i * sw; g.fillStyle = mute; g.font = '12px ' + FONT; g.textBaseline = 'top'; g.fillText(lab, x, 100);
+      g.fillStyle = i === 1 && Lo.tpMax > Math.pow(10, -1 / 20) ? BAD : ink; g.font = '600 16px ' + FONT; g.fillText(v, x, 116);
+    });
+    // history
+    const left = 44, top = 152, w = W - left - 12, h = H - top - 26, hiDb = Math.max(0, tg + 6), loDb = Math.min(-60, tg - 30);
+    if (h < 30) return;
+    const Y = v => clamp(top + h * (hiDb - v) / (hiDb - loDb), top, top + h);
+    dbGrid(g, left, top, w, h, hiDb, loDb, 10, mute, lineCol());
+    g.strokeStyle = GOOD; g.setLineDash([5, 4]); g.beginPath(); g.moveTo(left, Y(tg) + 0.5); g.lineTo(left + w, Y(tg) + 0.5); g.stroke(); g.setLineDash([]);
+    const n = Math.min(Lo.hN, Math.round(c.span * 10)), cols = Math.max(1, Math.floor(w));
+    const line = (arr, color, lw) => {
+      g.beginPath(); let started = false;
+      for (let x = 0; x < cols; x++) {
+        const a = Math.floor(x * c.span * 10 / cols), b = Math.floor((x + 1) * c.span * 10 / cols); let m = -Infinity;
+        for (let i = a; i < b || i === a; i++) { const age = c.span * 10 - 1 - i; if (age >= n) continue; const v = arr[(Lo.hi - 1 - age + 2 * 9000) % 9000]; if (v > m) m = v; }
+        if (!isFinite(m) || m < loDb) { started = false; continue; }
+        const y = Y(m); started ? g.lineTo(left + x, y) : g.moveTo(left + x, y); started = true;
+      }
+      g.strokeStyle = color; g.lineWidth = lw; g.stroke();
+    };
+    g.globalAlpha = 0.45; line(Lo.hM, mute, 1); g.globalAlpha = 1; line(Lo.hS, traceC('cyan'), 2);
+    g.fillStyle = mute; g.font = '11px ' + FONT; g.textAlign = 'left'; g.textBaseline = 'top';
+    g.fillText('Last ' + (c.span >= 60 ? c.span / 60 + ' min' : c.span + ' s') + ': short-term in blue, momentary in grey, target dashed' + (A.mono ? ' · mono source' : '') + (A.meterKind === 'script' ? ' · backup meter' : ''), left, top + h + 6);
+  }
+
+  // =====================================================================
+  // 6. Tuner
+  // =====================================================================
+  const RANGES = { bass: { minF: 28, maxF: 420, dec: 2, W: 1024 }, normal: { minF: 55, maxF: 1500, dec: 1, W: 1024 }, high: { minF: 150, maxF: 4200, dec: 1, W: 512 } };
+  function drawTuner(g, W, H, st) {
+    const id = 'azTuner', c = cfg(id); dt(id);
+    if (!ready()) return msg(g, W, H, 'Start listening, then play one note at a time.');
+    const S = A.st.tuner || (A.st.tuner = { last: 0, f: 0, conf: 0, cents: 0, note: null, hist: new Float32Array(240).fill(NaN), hi: 0, buf: new Float32Array(8192) });
+    const t = now();
+    if (t - S.last >= 33) {
+      S.last = t; fetchTD();
+      const R = RANGES[c.range] || RANGES.normal, rate = sr() / R.dec, need = Math.min(8192, R.W + Math.ceil(rate / R.minF) + 4), L = A.tdL, Rr = A.tdR, b = S.buf;
+      let e = 0;
+      for (let i = 0; i < need; i++) { let v = 0; for (let k = 0; k < R.dec; k++) { const j = N - (need - i) * R.dec + k; v += L[j] + Rr[j]; } v /= 2 * R.dec; b[i] = v; e += v * v; }
+      const rms = Math.sqrt(e / need), r = rms > 0.001 ? AZ.yin(b.subarray(0, need), rate, { minF: R.minF, maxF: R.maxF, W: R.W, threshold: 0.15 }) : { freq: 0, conf: 0 };
+      S.conf = r.conf;
+      if (r.freq > 0 && r.conf >= c.gate) {
+        const n = AZ.noteOf(r.freq, c.aref);
+        S.cents = S.note && S.note.midi === n.midi ? S.cents + 0.35 * (n.cents - S.cents) : n.cents; S.note = n; S.f = r.freq; S.seen = t;
+      }
+      S.hist[S.hi] = S.seen === t ? S.cents : NaN; S.hi = (S.hi + 1) % S.hist.length;
+    }
+    const fresh = S.note && t - S.seen < 600, mute = muteC(), ink = inkC(), cx = W / 2, R0 = Math.min(W * 0.42, H * 0.55), cy = 30 + R0;
+    // scale
+    g.lineWidth = 1; g.strokeStyle = mute; g.fillStyle = mute; g.font = '11px ' + FONT; g.textAlign = 'center'; g.textBaseline = 'middle';
+    for (let ct = -50; ct <= 50; ct += 5) {
+      const a = -Math.PI / 2 + ct / 50 * 0.9, r1 = ct % 25 ? R0 - 8 : R0 - 16;
+      g.beginPath(); g.moveTo(cx + R0 * Math.cos(a), cy + R0 * Math.sin(a)); g.lineTo(cx + r1 * Math.cos(a), cy + r1 * Math.sin(a)); g.stroke();
+      if (ct % 25 === 0) g.fillText((ct > 0 ? '+' : ct < 0 ? '−' : '') + Math.abs(ct), cx + (R0 + 14) * Math.cos(a), cy + (R0 + 14) * Math.sin(a));
+    }
+    g.fillStyle = GOOD; g.globalAlpha = 0.25; g.beginPath(); g.moveTo(cx, cy); g.arc(cx, cy, R0, -Math.PI / 2 - 0.09, -Math.PI / 2 + 0.09); g.fill(); g.globalAlpha = 1;
+    if (fresh) {
+      const a = -Math.PI / 2 + clamp(S.cents, -50, 50) / 50 * 0.9, inTune = Math.abs(S.cents) <= 5;
+      g.strokeStyle = inTune ? GOOD : Math.abs(S.cents) <= 15 ? WARN : BAD; g.lineWidth = 3; g.beginPath(); g.moveTo(cx, cy); g.lineTo(cx + (R0 - 4) * Math.cos(a), cy + (R0 - 4) * Math.sin(a)); g.stroke();
+      g.fillStyle = ink; g.font = '600 ' + Math.round(R0 * 0.42) + 'px ' + FONT; g.textAlign = 'center'; g.textBaseline = 'alphabetic';
+      g.fillText(S.note.name, cx - R0 * 0.08, cy - R0 * 0.18);
+      const nw = g.measureText(S.note.name).width; g.font = Math.round(R0 * 0.18) + 'px ' + FONT; g.textAlign = 'left'; g.fillText(String(S.note.octave), cx - R0 * 0.08 + nw / 2 + 4, cy - R0 * 0.18);
+      g.fillStyle = mute; g.font = '15px ' + FONT; g.textAlign = 'center'; g.textBaseline = 'top';
+      g.fillText(S.f.toFixed(2) + ' Hz · ' + (S.cents >= 0 ? '+' : '−') + Math.abs(S.cents).toFixed(1) + ' cents · ' + (inTune ? 'in tune' : S.cents > 0 ? 'sharp' : 'flat'), cx, cy + 12);
+    } else { g.fillStyle = mute; g.font = '16px ' + FONT; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText('No clear single pitch', cx, cy - R0 * 0.3); }
+    g.fillStyle = mute; g.font = '12px ' + FONT; g.textAlign = 'left'; g.textBaseline = 'top';
+    g.fillText('A = ' + c.aref + ' Hz · confidence ' + Math.round(S.conf * 100) + '% (needs ' + Math.round(c.gate * 100) + '%)', 10, 6);
+    // last 8 seconds of cents
+    const hy = cy + 44, hh = Math.max(0, H - hy - 8);
+    if (hh > 30) {
+      const hw = W - 20; g.strokeStyle = lineCol(); g.lineWidth = 1; g.beginPath(); g.moveTo(10, hy + hh / 2 + 0.5); g.lineTo(10 + hw, hy + hh / 2 + 0.5); g.stroke();
+      g.fillStyle = traceC('cyan'); const n = S.hist.length;
+      for (let i = 0; i < n; i++) { const v = S.hist[(S.hi + i) % n]; if (v !== v) continue; g.fillRect(10 + hw * i / n, hy + hh / 2 - clamp(v, -50, 50) / 50 * hh / 2 - 1, 2, 2); }
+      g.fillStyle = mute; g.font = '11px ' + FONT; g.fillText('last 8 s, ±50 cents', 12, hy);
+    }
+  }
+
+  // =====================================================================
+  // 7. Phase per band
+  // =====================================================================
+  function drawPhase(g, W, H, st) {
+    const id = 'azPhase', c = cfg(id), d = dt(id);
+    if (!ready()) return msg(g, W, H, 'Start listening to compare left and right per band.');
+    fetchTD();
+    const E = eng('phase'); engPrep(E, c.size, 'hann');
+    const n = E.n, off = N - n, re = E.re, im = E.im, w = E.w;
+    for (let i = 0; i < n; i++) { re[i] = A.tdL[off + i] * w[i]; im[i] = A.tdR[off + i] * w[i]; }
+    E.fft.run(re, im);
+    const frac = c.bands === 'third' ? 3 : 1, key = 'p' + frac + n + sr();
+    if (E.pKey !== key) {
+      E.pKey = key; const df = sr() / n; E.pb = AZ.octaveBands(frac, frac === 1 ? 31 : 25, Math.min(16000, sr() * 0.4)).map(b => ({ ...b, k0: Math.max(1, Math.ceil(b.lo / df)), k1: Math.min(n / 2 - 1, Math.floor(b.hi / df)) }));
+      E.sxy = new Float64Array(E.pb.length); E.sxx = new Float64Array(E.pb.length); E.syy = new Float64Array(E.pb.length); E.pf = true;
+    }
+    const al = E.pf ? 1 : 1 - Math.exp(-d / Math.max(0.05, c.avg)); E.pf = false;
+    E.pb.forEach((b, j) => {
+      let xy = 0, xx = 0, yy = 0;
+      for (let k = Math.min(b.k0, b.k1); k <= Math.max(b.k0, b.k1); k++) {
+        const ar = re[k], ai = im[k], br = re[n - k], bi = im[n - k];
+        const lr = (ar + br) / 2, li = (ai - bi) / 2, rr = (ai + bi) / 2, ri = -(ar - br) / 2;
+        xy += lr * rr + li * ri; xx += lr * lr + li * li; yy += rr * rr + ri * ri;
+      }
+      E.sxy[j] += al * (xy - E.sxy[j]); E.sxx[j] += al * (xx - E.sxx[j]); E.syy[j] += al * (yy - E.syy[j]);
+    });
+    const left = 44, top = 30, pw = W - left - 12, ph = H - top - 40, mute = muteC(), nb = E.pb.length, bw = pw / nb, mid = top + ph / 2;
+    dbGrid(g, left, top, pw, ph, 1, -1, 0.5, mute, lineCol());
+    const kNorm = 4 / (E.sw * E.sw);
+    E.pb.forEach((b, j) => {
+      const lvl = AZ.db10((E.sxx[j] + E.syy[j]) / 2 * kNorm), quiet = lvl < -75, cor = E.sxx[j] > 0 && E.syy[j] > 0 ? E.sxy[j] / Math.sqrt(E.sxx[j] * E.syy[j]) : 0;
+      const x = left + j * bw + bw * 0.15, ww = bw * 0.7, y = mid - cor * ph / 2;
+      g.fillStyle = cor > 0.5 ? GOOD : cor >= 0 ? WARN : BAD;
+      if (quiet) { g.strokeStyle = mute; g.strokeRect(x + 0.5, Math.min(mid, y) + 0.5, ww, Math.abs(y - mid)); }
+      else g.fillRect(x, Math.min(mid, y), ww, Math.max(1, Math.abs(y - mid)));
+      g.fillStyle = mute; g.font = '11px ' + FONT; g.textAlign = 'center'; g.textBaseline = 'top';
+      if (frac === 1 || j % 3 === 1) g.fillText(tickHz(b.fc >= 1000 ? Math.round(b.fc / 100) / 10 * 1000 : Math.round(b.fc)), left + j * bw + bw / 2, top + ph + 6);
+      if (A.mouse && A.mouse.x >= left + j * bw && A.mouse.x < left + (j + 1) * bw && A.mouse.y > top && A.mouse.y < top + ph) E.cur = { b, cor, lvl, quiet };
+    });
+    g.fillStyle = mute; g.font = '12px ' + FONT; g.textAlign = 'left'; g.textBaseline = 'top';
+    g.fillText('+1 means left and right match in that band, 0 unrelated, −1 opposite (cancels in mono). Outlined bars are too quiet to judge.' + (A.mono ? ' Mono source.' : ''), left, 6);
+    if (E.cur && A.mouse) { const q = E.cur; readout(g, A.mouse.x, A.mouse.y, [(frac === 1 ? 'Octave ' : 'Third-octave ') + fHz(q.b.fc), 'Correlation ' + (q.cor >= 0 ? '+' : '−') + Math.abs(q.cor).toFixed(2), 'Level ' + fdb(q.lvl) + ' dB'], W); E.cur = null; }
+  }
+
+  // =====================================================================
+  // 8. Sub vs mains split (predicted)
+  // =====================================================================
+  function eapoParsed(c) {
+    const S = A.st.split || (A.st.split = {});
+    if (S.text !== c.eapo) { S.text = c.eapo; S.p = AZ.parseEapo(c.eapo); S.curveKey = ''; }
+    return S.p;
+  }
+  function eapoSummary(c) {
+    const p = eapoParsed(c), on = p.filters.filter(f => f.on).length, off = p.filters.length - on;
+    if (!c.eapo.trim()) return 'Paste lines from Equalizer APO\'s config.txt here to preview them. Nothing is read from or written to disk.';
+    const pre = p.preamps.reduce((a, x) => a + x.gain, 0);
+    let s = on + ' filter' + (on === 1 ? '' : 's') + ' on' + (off ? ', ' + off + ' off' : '') + (p.preamps.length ? ', preamp ' + minus(pre.toFixed(1)) + ' dB' : '');
+    if (p.groups.length > 1) s += ', channel groups: ' + p.groups.join(' / ');
+    for (const e of p.errors.slice(0, 4)) s += '\nLine ' + e.line + ': ' + e.msg;
+    for (const e of p.notes.slice(0, 2)) s += '\nLine ' + e.line + ': ' + e.msg;
+    return s;
+  }
+  function drawSplit(g, W, H, st) {
+    const id = 'azSplit', c = cfg(id), d = dt(id);
+    if (!ready()) return msg(g, W, H, 'Start listening to see what the sub and the mains would get.');
+    fetchTD();
+    const E = eng('split'); engPrep(E, c.size, 'hann'); engRun(E, sig(c.chan, c.size), d, c.avg);
+    const left = 50, top = 40, w = Math.max(10, W - left - 50), h = Math.max(10, H - top - 34), mute = muteC(), ln = lineCol(), ink = inkC();
+    const fmin = 15, fmax = Math.min(20000, sr() / 2), topDb = 0, bot = -100, Y = v => clamp(top + h * (topDb - v) / (topDb - bot), top, top + h);
+    const CR = 24, Yc = v => clamp(top + h / 2 - v / CR * h / 2, top, top + h);
+    freqGrid(g, left, top, w, h, 'log', fmin, fmax, mute, ln); dbGrid(g, left, top, w, h, topDb, bot, 20, mute, ln);
+    const cols = Math.max(1, Math.floor(w)), M = colMap(E, cols, 'log', fmin, fmax), S = A.st.split || (A.st.split = {});
+    const p = eapoParsed(c), ck = cols + '|' + c.fc + c.xo + c.group + '|' + sr() + '|' + (S.text || '').length + S.text;
+    if (S.curveKey !== ck) {
+      S.curveKey = ck; S.hp = new Float32Array(cols); S.lp = new Float32Array(cols); S.cv = new Float32Array(cols); S.m = new Float32Array(cols);
+      for (let x = 0; x < cols; x++) { const f = M.fcen[x]; S.hp[x] = AZ.crossover(c.xo, c.fc, f, true); S.lp[x] = AZ.crossover(c.xo, c.fc, f, false); S.cv[x] = AZ.filterResponse(p, f, sr(), c.group); }
+      const df = sr() / E.n; S.hb = new Float32Array(E.n / 2); S.lb = new Float32Array(E.n / 2);
+      for (let k = 1; k < E.n / 2; k++) { S.hb[k] = Math.pow(10, AZ.crossover(c.xo, c.fc, k * df, true) / 10); S.lb[k] = Math.pow(10, AZ.crossover(c.xo, c.fc, k * df, false) / 10); }
+    }
+    for (let x = 0; x < cols; x++) S.m[x] = AZ.db10(colVal(E.pw, M, x, null));
+    const path = (fn, close) => { g.beginPath(); if (close) g.moveTo(left, top + h); for (let x = 0; x < cols; x++) { const y = fn(x); (x || close) ? g.lineTo(left + x + 0.5, y) : g.moveTo(left + 0.5, y); } if (close) { g.lineTo(left + cols, top + h); g.closePath(); } };
+    path(x => Y(S.m[x])); g.strokeStyle = mute; g.lineWidth = 1; g.globalAlpha = 0.6; g.stroke(); g.globalAlpha = 1;
+    if (c.showSub && c.subLp) { path(x => Y(S.m[x] + S.lp[x]), true); g.fillStyle = traceC('cyan'); g.globalAlpha = 0.35; g.fill(); g.globalAlpha = 1; }
+    if (c.showMains) { path(x => Y(S.m[x] + S.hp[x])); g.strokeStyle = TRACE.amber; g.lineWidth = 1.5; g.stroke(); }
+    const haveEq = c.eapoOn && p.filters.some(f => f.on) || p.preamps.length;
+    if (c.eapoOn && haveEq && c.showAfter) { path(x => Y(S.m[x] + S.cv[x])); g.strokeStyle = GOOD; g.lineWidth = 1.5; g.stroke(); }
+    if (c.eapoOn && haveEq && c.showCurve) {
+      path(x => Yc(S.cv[x])); g.strokeStyle = ink; g.setLineDash([6, 4]); g.lineWidth = 1.5; g.stroke(); g.setLineDash([]);
+      g.fillStyle = mute; g.font = '11px ' + FONT; g.textAlign = 'left'; g.textBaseline = 'middle';
+      for (const v of [CR, CR / 2, 0, -CR / 2, -CR]) g.fillText((v > 0 ? '+' : v < 0 ? '−' : '') + Math.abs(v) + ' dB', left + w + 5, Yc(v));
+    }
+    const xc = fX(c.fc, 'log', fmin, fmax, left, w); g.strokeStyle = WARN; g.setLineDash([2, 3]); g.beginPath(); g.moveTo(xc + 0.5, top); g.lineTo(xc + 0.5, top + h); g.stroke(); g.setLineDash([]);
+    let ps = 0, pm = 0; for (let k = 1; k < E.n / 2; k++) { ps += E.pw[k] * S.lb[k]; pm += E.pw[k] * S.hb[k]; }
+    const tot = ps + pm, subPct = tot > 1e-20 ? 100 * ps / tot : 0;
+    g.fillStyle = ink; g.font = '600 13px ' + FONT; g.textAlign = 'left'; g.textBaseline = 'top';
+    g.fillText('Predicted, not measured at the speakers', left, 4);
+    g.fillStyle = mute; g.font = '12px ' + FONT;
+    const xoName = { bw2: 'Butterworth 12 dB/oct', bw4: 'Butterworth 24 dB/oct', lr2: 'Linkwitz-Riley 12 dB/oct', lr4: 'Linkwitz-Riley 24 dB/oct' }[c.xo];
+    g.fillText('Split at ' + fHz(c.fc) + ', ' + xoName + ' · sub share of the energy ' + subPct.toFixed(0) + '%, mains ' + (100 - subPct).toFixed(0) + '%', left, 21);
+    const leg = [['grey', 'now', mute], [c.showSub && c.subLp, 'to sub', traceC('cyan')], [c.showMains, 'to mains', TRACE.amber], [c.eapoOn && haveEq && c.showAfter, 'after filters', GOOD], [c.eapoOn && haveEq && c.showCurve, 'filter curve (right scale)', ink]];
+    g.textAlign = 'right'; let lx = left + w;
+    for (let i = leg.length - 1; i >= 0; i--) { const [on, t, col] = leg[i]; if (!on) continue; g.fillStyle = col; g.fillText(t, lx, 4); lx -= g.measureText(t).width + 8; g.fillRect(lx, 10, 6, 6); lx -= 12; }
+    if (A.mouse && A.mouse.x >= left && A.mouse.x < left + cols && A.mouse.y > top && A.mouse.y < top + h) {
+      const x = Math.floor(A.mouse.x - left), f = M.fcen[x];
+      const lines = [fHz(f) + '  ' + noteLabel(f, st.aRef), 'Now ' + fdb(S.m[x]) + ' dB', 'Sub ' + fdb(S.m[x] + S.lp[x]) + ' · mains ' + fdb(S.m[x] + S.hp[x]) + ' dB'];
+      if (c.eapoOn && haveEq) lines.push('Filters ' + fdb(S.cv[x], 1, true) + ' dB → ' + fdb(S.m[x] + S.cv[x]) + ' dB');
+      readout(g, A.mouse.x, A.mouse.y, lines, W);
+    }
+  }
+
+  // =====================================================================
+  // views, controls, hooks
+  // =====================================================================
+  const COLORS = [['green', 'Green'], ['amber', 'Amber'], ['cyan', 'Blue'], ['magenta', 'Pink'], ['red', 'Red'], ['ink', 'Text colour']];
+  const CH4 = [['mid', 'Mid (L+R)'], ['L', 'Left'], ['R', 'Right'], ['side', 'Side (L−R)']];
+  const pct = v => v ? Math.round(v * 100) + '%' : 'Off';
+  const CTL = {
+    azScope: [
+      { k: 'chan', t: 'sel', l: 'Channel', o: [['L', 'Left'], ['R', 'Right'], ['LR', 'Left and right'], ['M', 'Mid (L+R)'], ['S', 'Side (L−R)']] },
+      { k: 'mode', t: 'sel', l: 'Trigger', o: [['auto', 'Auto'], ['normal', 'Normal'], ['single', 'Single shot'], ['free', 'Free run']] },
+      { k: 'edge', t: 'sel', l: 'Edge', o: [['rise', 'Rising'], ['fall', 'Falling']] },
+      { k: 'level', t: 'rng', l: 'Trigger level', min: -1, max: 1, step: 0.01, f: v => minus(v.toFixed(2)) },
+      { k: 'pos', t: 'sel', l: 'Trigger point', o: [[0, 'Left edge'], [0.1, '10%'], [0.5, 'Middle']] },
+      { k: 'tb', t: 'sel', l: 'Time per division', o: [0.02, 0.05, 0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 50].map(v => [v, v + ' ms']) },
+      { k: 'gainDb', t: 'rng', l: 'Height', min: -12, max: 40, step: 1, f: v => (v > 0 ? '+' : '') + minus(v) + ' dB' },
+      { k: 'persist', t: 'rng', l: 'Afterglow', min: 0, max: 0.97, step: 0.01, f: pct },
+      { k: 'color', t: 'sel', l: 'Colour', o: COLORS },
+      { k: 'lw', t: 'rng', l: 'Line width', min: 0.5, max: 4, step: 0.5, f: v => v + ' px' },
+      { k: 'glow', t: 'chk', l: 'Glow' }, { k: 'grid', t: 'chk', l: 'Grid' }, { k: 'dc', t: 'chk', l: 'Remove DC offset' }, { k: 'hold', t: 'chk', l: 'Freeze' },
+      { t: 'btn', l: 'Arm', a: 'arm', show: c => c.mode === 'single' },
+    ],
+    azGonio: [
+      { k: 'mode', t: 'sel', l: 'Layout', o: [['ms', 'Mid/side (mono is upright)'], ['xy', 'Raw X/Y (left across, right up)']] },
+      { k: 'draw', t: 'sel', l: 'Draw as', o: [['dots', 'Dots'], ['lines', 'Lines']] },
+      { k: 'win', t: 'sel', l: 'Samples shown', o: [512, 1024, 2048, 4096, 8192].map(v => [v, String(v)]) },
+      { k: 'auto', t: 'chk', l: 'Auto size' },
+      { k: 'zoom', t: 'rng', l: 'Zoom', min: 0.25, max: 8, step: 0.25, f: v => '×' + v },
+      { k: 'persist', t: 'rng', l: 'Afterglow', min: 0, max: 0.97, step: 0.01, f: pct },
+      { k: 'avg', t: 'sel', l: 'Correlation averaging', o: [[0.1, '0.1 s'], [0.3, '0.3 s'], [1, '1 s'], [3, '3 s']] },
+      { k: 'color', t: 'sel', l: 'Colour', o: COLORS },
+    ],
+    azSpectrum: [
+      { k: 'chan', t: 'sel', l: 'Channel', o: CH4 },
+      { k: 'mode', t: 'sel', l: 'Display', o: [['line', 'FFT line'], ['third', '1/3-octave bars'], ['oct24', '1/24-octave line']] },
+      { k: 'axis', t: 'sel', l: 'Frequency axis', o: [['log', 'Logarithmic'], ['lin', 'Linear']] },
+      { k: 'size', t: 'sel', l: 'FFT size', o: [1024, 2048, 4096, 8192, 16384, 32768].map(v => [v, String(v)]) },
+      { k: 'win', t: 'sel', l: 'Window', o: [['hann', 'Hann'], ['bh', 'Blackman-Harris'], ['flat', 'Flat-top (accurate levels)'], ['rect', 'Rectangular']] },
+      { k: 'avg', t: 'sel', l: 'Averaging', o: [[0, 'Off'], [0.1, '0.1 s'], [0.3, '0.3 s'], [1, '1 s'], [3, '3 s'], [10, '10 s']] },
+      { k: 'weight', t: 'sel', l: 'Weighting', o: [['Z', 'Z (flat)'], ['A', 'A (like the ear at low level)'], ['C', 'C (like the ear when loud)']] },
+      { k: 'tilt', t: 'sel', l: 'Slope tilt', o: [[0, 'None'], [3, '+3 dB/oct (pink looks flat)'], [4.5, '+4.5 dB/oct'], [6, '+6 dB/oct']] },
+      { k: 'range', t: 'sel', l: 'Range', o: [[60, '60 dB'], [80, '80 dB'], [100, '100 dB'], [120, '120 dB']] },
+      { k: 'top', t: 'sel', l: 'Top', o: [[12, '+12 dB'], [0, '0 dB'], [-12, '−12 dB'], [-24, '−24 dB']] },
+      { k: 'peak', t: 'chk', l: 'Peak hold' },
+      { k: 'decay', t: 'rng', l: 'Peak fall', min: 1, max: 60, step: 1, f: v => v + ' dB/s', show: c => c.peak },
+      { t: 'btn', l: 'Clear peaks', a: 'clear', show: c => c.peak },
+    ],
+    azSpectro: [
+      { k: 'mode', t: 'sel', l: 'Style', o: [['2d', 'Scrolling spectrogram'], ['3d', '3D waterfall']] },
+      { k: 'chan', t: 'sel', l: 'Channel', o: CH4 },
+      { k: 'axis', t: 'sel', l: 'Frequency axis', o: [['log', 'Logarithmic'], ['lin', 'Linear']] },
+      { k: 'size', t: 'sel', l: 'FFT size', o: [1024, 2048, 4096, 8192, 16384].map(v => [v, String(v)]) },
+      { k: 'cmap', t: 'sel', l: 'Colours', o: [['inferno', 'Inferno'], ['viridis', 'Viridis'], ['ocean', 'Ocean'], ['fire', 'Fire'], ['rainbow', 'Rainbow'], ['grey', 'Grey']] },
+      { k: 'floor', t: 'rng', l: 'Darkest', min: -140, max: -40, step: 5, f: v => minus(v) + ' dB' },
+      { k: 'ceil', t: 'rng', l: 'Brightest', min: -60, max: 10, step: 5, f: v => minus(v) + ' dB' },
+      { k: 'speed', t: 'sel', l: 'Speed', o: [[15, 'Slow'], [30, 'Medium'], [60, 'Fast'], [120, 'Very fast']] },
+    ],
+    azLoud: [
+      { k: 'target', t: 'sel', l: 'Target', o: [['-14', '−14 LUFS (Spotify, YouTube)'], ['-16', '−16 LUFS (Apple Music, podcasts)'], ['-23', '−23 LUFS (EBU R128 broadcast)'], ['-24', '−24 LUFS (US broadcast)'], ['custom', 'Custom']] },
+      { k: 'custom', t: 'num', l: 'Custom target (LUFS)', min: -40, max: 0, step: 0.5, show: c => c.target === 'custom' },
+      { k: 'span', t: 'sel', l: 'History', o: [[30, '30 s'], [60, '1 min'], [300, '5 min'], [900, '15 min']] },
+      { k: 'autoReset', t: 'chk', l: 'Start over when the source changes' },
+      { t: 'btn', l: 'Reset', a: 'reset' },
+    ],
+    azTuner: [
+      { k: 'range', t: 'sel', l: 'Range', o: [['bass', 'Bass (28–420 Hz)'], ['normal', 'Normal (55–1500 Hz)'], ['high', 'High (150–4200 Hz)']] },
+      { k: 'aref', t: 'num', l: 'Reference A (Hz)', min: 400, max: 480, step: 0.1 },
+      { t: 'btn', l: 'Use the app\'s measured A', a: 'useApp' },
+      { k: 'gate', t: 'rng', l: 'Confidence needed', min: 0.5, max: 0.98, step: 0.01, f: v => Math.round(v * 100) + '%' },
+    ],
+    azPhase: [
+      { k: 'bands', t: 'sel', l: 'Bands', o: [['oct', 'Octaves'], ['third', 'Third-octaves']] },
+      { k: 'size', t: 'sel', l: 'FFT size', o: [[8192, '8192'], [16384, '16384'], [32768, '32768 (best for bass)']] },
+      { k: 'avg', t: 'sel', l: 'Averaging', o: [[0.2, '0.2 s'], [0.5, '0.5 s'], [1, '1 s'], [3, '3 s']] },
+    ],
+    azSplit: [
+      { k: 'fc', t: 'num', l: 'Split point (Hz)', min: 15, max: 300, step: 1 },
+      { k: 'xo', t: 'sel', l: 'Filter shape', o: [['bw2', 'Butterworth 2nd order'], ['bw4', 'Butterworth 4th order'], ['lr2', 'Linkwitz-Riley 2nd order'], ['lr4', 'Linkwitz-Riley 4th order']] },
+      { k: 'subLp', t: 'chk', l: 'Sub gets the matching low-pass' },
+      { k: 'chan', t: 'sel', l: 'Signal', o: CH4 },
+      { k: 'avg', t: 'sel', l: 'Averaging', o: [[0.3, '0.3 s'], [1, '1 s'], [3, '3 s'], [10, '10 s']] },
+      { k: 'showSub', t: 'chk', l: 'Show sub' }, { k: 'showMains', t: 'chk', l: 'Show mains' },
+      { k: 'eapoOn', t: 'chk', l: 'Preview filters' }, { k: 'showCurve', t: 'chk', l: 'Filter curve' }, { k: 'showAfter', t: 'chk', l: 'After filters' },
+      { k: 'group', t: 'sel', l: 'Filters for channels', o: c => eapoParsed(c).groups.map(gq => [gq, gq === 'ALL' ? 'All (lines before any Channel:)' : gq]) },
+      { k: 'eapo', t: 'txt', l: 'Equalizer APO lines (preview only)' },
+      { t: 'out', k: 'eapoMsg', f: eapoSummary },
+    ],
+  };
+  const ACT = {
+    arm: () => { if (A.st.scope) A.st.scope.armed = true; },
+    clear: () => { const E = A.st.spec; if (E) { if (E.pkc) E.pkc.fill(-300); for (const k in E.maps) if (E.maps[k].pk) E.maps[k].pk.fill(-300); } },
+    reset: () => A.loud.reset(),
+    useApp: id => { const st = A.lastSt; if (st && st.aRef > 400 && st.aRef < 480) { cfg('azTuner').aref = Math.round(st.aRef * 10) / 10; save('azTuner'); buildCtl('azTuner'); } },
+  };
+  const optsOf = (d, c) => (typeof d.o === 'function' ? d.o(c) : d.o).map(o => Array.isArray(o) ? o : [o, String(o)]);
+  function ctlHtml(d, i, c) {
+    const hid = d.show && !d.show(c) ? ' hidden' : '', v = c[d.k];
+    if (d.t === 'sel') return `<label class="azc" data-i="${i}"${hid}><span>${esc(d.l)}</span><select data-k="${d.k}">${optsOf(d, c).map(([ov, ol]) => `<option value="${esc(ov)}"${String(ov) === String(v) ? ' selected' : ''}>${esc(ol)}</option>`).join('')}</select></label>`;
+    if (d.t === 'rng') return `<label class="azc" data-i="${i}"${hid}><span>${esc(d.l)} <b data-v="${d.k}">${esc(d.f ? d.f(v) : v)}</b></span><input type="range" data-k="${d.k}" min="${d.min}" max="${d.max}" step="${d.step}" value="${v}"></label>`;
+    if (d.t === 'chk') return `<label class="azk" data-i="${i}"${hid}><input type="checkbox" data-k="${d.k}"${v ? ' checked' : ''}><span>${esc(d.l)}</span></label>`;
+    if (d.t === 'num') return `<label class="azc" data-i="${i}"${hid}><span>${esc(d.l)}</span><input type="number" data-k="${d.k}" min="${d.min}" max="${d.max}" step="${d.step}" value="${v}"></label>`;
+    if (d.t === 'txt') return `<label class="azc azt" data-i="${i}"${hid}><span>${esc(d.l)}</span><textarea data-k="${d.k}" rows="5" spellcheck="false" placeholder="Preamp: -6 dB&#10;Filter: ON HP Fc 40 Hz&#10;Filter: ON PK Fc 60 Hz Gain -3 dB Q 1.4&#10;Filter: ON LSC Fc 100 Hz Gain 8 dB">${esc(v || '')}</textarea></label>`;
+    if (d.t === 'btn') return `<button type="button" data-a="${d.a}" data-i="${i}"${hid}>${esc(d.l)}</button>`;
+    if (d.t === 'out') return `<span class="azs" data-o="${d.k}" data-i="${i}">${esc(d.f(c))}</span>`;
+    return '';
+  }
+  function refresh(el, id) {
+    const c = cfg(id), list = CTL[id];
+    list.forEach((d, i) => {
+      const n = el.querySelector(`[data-i="${i}"]`); if (!n) return;
+      if (d.show) n.hidden = !d.show(c);
+      if (d.t === 'out') n.textContent = d.f(c);
+      if (d.t === 'sel' && typeof d.o === 'function') {
+        const s = n.querySelector('select'), html = optsOf(d, c).map(([ov, ol]) => `<option value="${esc(ov)}">${esc(ol)}</option>`).join('');
+        if (s.dataset.h !== html) { s.dataset.h = html; s.innerHTML = html; if (![...s.options].some(o => o.value === String(c[d.k]))) { c[d.k] = s.options[0] ? s.options[0].value : ''; save(id); } s.value = String(c[d.k]); }
+      }
+    });
+  }
+  function buildCtl(id) {
+    const el = $('vctl'); if (!el) return;
+    const c = cfg(id);
+    el.innerHTML = CTL[id].map((d, i) => ctlHtml(d, i, c)).join(''); el.dataset.owner = 'az'; el.dataset.view = id;
+    const onEdit = e => {
+      const t = e.target, k = t && t.dataset && t.dataset.k; if (!k || el.dataset.view !== id) return;
+      const def = DEF[id][k]; let v;
+      if (t.type === 'checkbox') v = t.checked;
+      else if (typeof def === 'number') { v = parseFloat(t.value); if (!isFinite(v)) return; if (t.min !== '' && t.min != null) v = clamp(v, +t.min, +t.max); }
+      else v = t.value;
+      c[k] = v; save(id);
+      const d = CTL[id].find(x => x.k === k), lab = el.querySelector(`[data-v="${k}"]`); if (lab && d && d.f) lab.textContent = d.f(v);
+      if (k === 'chan' || k === 'mode' || k === 'size' || k === 'axis') { A.layers = {}; }
+      refresh(el, id);
+    };
+    el.oninput = onEdit; el.onchange = onEdit;
+    el.onclick = e => { const b = e.target.closest && e.target.closest('button[data-a]'); if (b && ACT[b.dataset.a]) { ACT[b.dataset.a](id); refresh(el, id); } };
+    refresh(el, id);
+  }
+  function activate(id) {
+    A.active = id; A.layers = {};
+    const el = $('vctl'); if (el && el.dataset.view !== id) buildCtl(id);
+    const cv = $('vcv');
+    if (cv && !A.mouseOn) {
+      A.mouseOn = true;
+      cv.addEventListener('mousemove', e => { const r = cv.getBoundingClientRect(); A.mouse = { x: e.clientX - r.left, y: e.clientY - r.top }; });
+      cv.addEventListener('mouseleave', () => { A.mouse = null; });
+    }
+  }
+  function onView(v) {
+    if (/^az/.test(v) && CTL[v]) { activate(v); return; }
+    A.active = null;
+    const el = $('vctl'); if (el && el.dataset.owner === 'az') { el.innerHTML = ''; delete el.dataset.owner; delete el.dataset.view; }
+  }
+  const wrap = (id, fn) => (g, W, H, st) => { st = st || {}; A.lastSt = st; if (A.active !== id) activate(id); fn(g, W, H, st); };
+  const DEFS = [
+    ['azScope', 'Oscilloscope', drawScope, 'The waveform itself, held still by a trigger so repeating sounds stand still. Time runs left to right; "full scale" is the loudest a digital signal can go. Hover to read time and level.'],
+    ['azGonio', 'Stereo scope', drawGonio, 'Left against right. Mono sound is an upright line, wide stereo is a round cloud, and a flat sideways line means the channels cancel. The bar is correlation: +1 mono, 0 wide, below 0 trouble when summed to mono.'],
+    ['azSpectrum', 'Spectrum', drawSpectrum, 'How loud each frequency is right now, from deep bass on the left to treble on the right. A full-scale tone reads 0 dB. FFT size trades speed for detail; weighting mimics the ear. Hover for frequency, note and level.'],
+    ['azSpectro', 'Spectrogram', drawSpectro, 'Frequency over time: new sound enters at the right, brighter is louder. The 3D style stacks recent spectra like a mountain range, newest at the front.'],
+    ['azLoud', 'Loudness', drawLoud, 'Loudness as streaming services measure it (EBU R128, LUFS). Momentary is the last 0.4 s, short-term the last 3 s, integrated the whole run with quiet parts ignored. True peak catches overs between samples. This keeps measuring while other views are open.'],
+    ['azTuner', 'Tuner', drawTuner, 'The pitch of one note at a time, its name and how many cents (hundredths of a semitone) it is sharp or flat. Chords and noisy mixes show no reading; raise or lower the confidence needed to suit.'],
+    ['azPhase', 'Phase by band', drawPhase, 'How alike left and right are in each band. +1 means the same sound on both sides, 0 unrelated, and below 0 the band partly cancels when played in mono, often a polarity or delay problem.'],
+    ['azSplit', 'Sub and mains', drawSplit, 'A prediction of what a subwoofer and the main speakers would get from the live sound at your split point, and of any Equalizer APO filters you paste in. It only predicts: nothing reaches the speakers or the disk.'],
+  ];
+  for (const [id, label, fn, note] of DEFS) { if (!VIEWS.some(v => v[0] === id)) VIEWS.push([id, label, note]); VIEW_DRAW[id] = wrap(id, fn); }
+  { const prev = HLX.onView; HLX.onView = v => { if (prev) prev(v); onView(v); }; }
+  { const prev = HLX.onConnect; HLX.onConnect = node => { if (prev) prev(node); connectAZ(node || srcNode); }; }
+  { const prev = HLX.onStop; HLX.onStop = () => { if (prev) prev(); disconnectAZ(); }; }
+  HLX.azState = A;
+})();
+
+{ const st = document.createElement('style'); st.textContent = AZ_CSS; document.head.appendChild(st); }
+buildTabs(); settingsSync();
+
 
 // --- hooks called from the rest of the page ---
 let tfLastRender = 0;
 function tfFrame(st, t) {
-  if (CFG.beats) beatsAfterAnalyse(st, t);
+  beatsAfterAnalyse(st, t);
   rpFrame(t);
   if (TF.seeded == null && CFG.prior) tfSeed();
   if (t - tfLastRender > 1) { tfLastRender = t; tfRender(); }
@@ -3167,6 +4660,271 @@ document.addEventListener('keydown', e => {
   else if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') { stepView(e.key === 'ArrowRight' ? 1 : -1); V4.cycleAt = 0; e.preventDefault(); }
 });
 HLX.stepView = stepView;
+// =====================================================================
+// Night learning (Windows program only). Plays songs from the Spotify history on this PC's
+// Spotify app while Windows output is muted, listens to each whole song, and keeps a chart of
+// its chords by Spotify track. Charts then show ahead of the music and steady the live chords.
+// =====================================================================
+var LRN = window.LRN = {
+  on: store.get('lrn.on', '1') === '1', from: +store.get('lrn.from', '18'), to: +store.get('lrn.to', '3'),
+  yieldOn: store.get('lrn.yield', '1') === '1', devName: store.get('lrn.dev', ''),
+  busy: false, stopReq: false, cur: null, prevHi: null, nextTry: 0, night: store.get('lrn.night', ''),
+  tried: (() => { try { return JSON.parse(store.get('lrn.tried', '{}')) || {}; } catch (e) { return {}; } })(),
+  log: (() => { try { return JSON.parse(store.get('lrn.log', '[]')) || []; } catch (e) { return []; } })(),
+  scopes: ['user-read-recently-played', 'user-top-read', 'user-library-read'],
+};
+const CKF = window.ckf || null; // the Windows program's bridge (preload); absent in a browser
+SP.scopes = SP.scopes + ' ' + LRN.scopes.join(' ');
+HLX.LRN = LRN;
+
+function lrnSay(t) { const e = $('lrState'); if (e) e.textContent = t || ''; }
+function lrnLog(kind, text) {
+  LRN.log.push({ at: Date.now(), kind, text }); if (LRN.log.length > 300) LRN.log.splice(0, LRN.log.length - 300);
+  store.set('lrn.log', JSON.stringify(LRN.log)); lrnRenderLog();
+}
+function lrnRenderLog() {
+  const el = $('lrLog'); if (!el) return;
+  const hm = ms => new Date(ms).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+  el.innerHTML = LRN.log.slice(-40).reverse().map(e => `<li><span class="set-note">${esc(hm(e.at))}</span> ${esc(e.text)}</li>`).join('');
+  const n = Object.values(RP.map).filter(m => m.src === 'learned').length;
+  const c = $('lrCount'); if (c) c.textContent = n ? n + (n === 1 ? ' song learned' : ' songs learned') : 'No songs learned yet';
+}
+/* Hours: from 18 to 3 means 6 PM until 3 AM. */
+function lrnInWindow(d, from, to) { const h = d.getHours() + d.getMinutes() / 60; return from === to ? true : from < to ? h >= from && h < to : h >= from || h < to; }
+function lrnNightKey(d, from) { const x = new Date(d); if (x.getHours() < from) x.setDate(x.getDate() - 1); return x.toISOString().slice(0, 10); }
+HLX.lrnInWindow = lrnInWindow; HLX.lrnNightKey = lrnNightKey;
+function lrnHasScopes() { const s = SP.tok && SP.tok.scope; return !!s && LRN.scopes.every(x => s.split(' ').includes(x)); }
+
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+/* Spotify Web API with a JSON body. */
+async function spCall(method, path, body) {
+  if (!SP.tok) throw new Error('Not linked');
+  if (Date.now() > SP.tok.exp - 60000) await spRefresh();
+  for (let i = 0; i < 3; i++) {
+    const h = { Authorization: 'Bearer ' + SP.tok.access }; if (body) h['Content-Type'] = 'application/json';
+    let r; try { r = await fetch('https://api.spotify.com/v1' + path, { method, headers: h, body: body ? JSON.stringify(body) : undefined }); }
+    catch (e) { if (i < 2) { await sleep(2000); continue; } throw new Error('Spotify could not be reached (' + (e.message || 'network') + ')'); }
+    if (r.status === 401 && i === 0) { await spRefresh(); continue; }
+    if (r.status === 429 || r.status >= 500) { await sleep(Math.min(30, +(r.headers.get('Retry-After') || 3)) * 1000); continue; }
+    return r;
+  }
+  throw new Error('Spotify kept refusing ' + path);
+}
+async function spJson(method, path, body) { const r = await spCall(method, path, body); if (r.status === 204) return null; if (!r.ok) { const e = new Error('Spotify answered ' + r.status + ' to ' + path.split('?')[0]); e.status = r.status; throw e; } return r.json().catch(() => null); }
+HLX.spCall = spCall;
+
+async function lrnDevice() {
+  const j = await spJson('GET', '/me/player/devices'), list = (j && j.devices) || [];
+  const want = (LRN.devName || (CKF && CKF.hostname) || '').toLowerCase();
+  const d = list.find(x => x.name.toLowerCase() === want) || (!LRN.devName && list.find(x => x.type === 'Computer' && want && x.name.toLowerCase().includes(want)));
+  return { device: d || null, list };
+}
+/* Songs to learn: recently played first (most likely to play at work tomorrow), then top songs, then liked songs. */
+async function lrnQueue() {
+  const out = [], seen = new Set();
+  const add = (t, why) => {
+    if (!t || !t.id || t.is_local || (t.type && t.type !== 'track') || seen.has(t.id)) return; seen.add(t.id);
+    if (!t.duration_ms || t.duration_ms > 12 * 60000) return;
+    if (RP.map[t.id] && RP.map[t.id].src === 'learned') return;
+    const tr = LRN.tried[t.id]; if (tr && tr.n >= 2) return;
+    out.push({ id: t.id, uri: t.uri || 'spotify:track:' + t.id, title: t.name, artist: (t.artists || []).map(a => a.name).join(', '), dur: t.duration_ms, why });
+  };
+  const rp = await spJson('GET', '/me/player/recently-played?limit=50'); for (const it of (rp && rp.items) || []) add(it.track, 'recent');
+  for (const range of ['short_term', 'medium_term']) { const tp = await spJson('GET', '/me/top/tracks?limit=50&time_range=' + range); for (const t of (tp && tp.items) || []) add(t, 'top'); }
+  for (let off = 0; off < 200; off += 50) { const lk = await spJson('GET', '/me/tracks?limit=50&offset=' + off); const items = (lk && lk.items) || []; for (const it of items) add(it.track, 'liked'); if (items.length < 50) break; }
+  return out;
+}
+HLX.lrnQueue = lrnQueue;
+
+/* Started by the program's main process (with a user gesture), so the system audio comes muted. */
+HLX.lrnCapture = async function () {
+  stopAll(); ensureCtx();
+  try { if (ctx.state !== 'running') await ctx.resume(); } catch (e) {}
+  stream = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: 1, width: 320 }, audio: Object.assign({}, rawAudio), systemAudio: 'include' });
+  const at = stream.getAudioTracks();
+  if (!at.length) { stream.getTracks().forEach(t => t.stop()); stream = null; throw new Error('no audio track'); }
+  at[0].onended = () => stopAll();
+  connect(ctx.createMediaStreamSource(new MediaStream(at)), 'Learning (speakers muted)', 'bSys', false);
+  return true;
+};
+
+/* Every analysis frame while a song is being learned: chroma 10 times a second, onsets every frame. */
+function lrnFrame(st, t) {
+  const c = LRN.cur; if (!c) return;
+  const sr = ctx.sampleRate, n0 = Math.round(40 * anHi.fftSize / sr), n1 = Math.min(bufHi.length, Math.round(5000 * anHi.fftSize / sr));
+  if (LRN.prevHi) c.flux.push({ t, v: st.energy > 0 ? onsetStrength(bufHi, LRN.prevHi, n0, n1) : 0 });
+  LRN.prevHi = Float32Array.from(bufHi);
+  c.eSum += st.energy; c.eN++;
+  const last = c.frames[c.frames.length - 1];
+  if (!last || t - last.t >= 0.1) c.frames.push({ t, c: Array.from(st.raw, v => Math.round(v * 255)), b: Array.from(st.bass || new Float32Array(12), v => Math.round(v * 255)), s: st.energy > 0 ? 0 : 1 });
+}
+HLX.lrnFrame = lrnFrame;
+
+/* A whole song's chart from what was recorded, in Spotify milliseconds. */
+function lrnChart(c) {
+  if (c.frames.length < 300 || c.flux.length < 200) return null;
+  const offs = c.pos.map(p => p[0] - p[1] / 1000).sort((a, b) => a - b), off = offs.length ? offs[offs.length >> 1] : c.t0;
+  const heard = H.fitBeatsFlux(c.flux), f = TF.map[c.id];
+  const hint = f && f.bpm && heard ? SF.reconcileTempo(f.bpm, heard.bpm) : null;
+  const grid = H.beatGrid(c.flux, c.frames[0].t, c.frames[c.frames.length - 1].t, hint);
+  const ch = H.chartFromFrames(c.frames, grid.beats, { tier: +$('tier').value, switchPen: 0.2 });
+  const tl = [];
+  for (const x of ch.chords) { if (x.root == null) continue; const last = tl[tl.length - 1]; if (last && last[1] === x.root && last[2] === x.q) continue; tl.push([Math.round((x.t - off) * 1000), x.root, x.q]); }
+  const heardMs = (c.frames[c.frames.length - 1].t - c.frames[0].t) * 1000;
+  return { tl, key: H.keyIndex(ch.key), keyName: H.keyName(ch.key), bpm: Math.round(grid.bpm * 10) / 10, cover: c.dur ? Math.min(1, heardMs / c.dur) : 0 };
+}
+HLX.lrnChart = lrnChart;
+
+/* Which chord a learned chart says is sounding at a Spotify position. */
+function lrnHintAt(m, ms) { let h = null; for (const e of m.tl) { if (e[0] <= ms) h = e; else break; } return h ? { root: h[1], q: h[2] } : null; }
+HLX.lrnHintAt = lrnHintAt;
+
+function lrnSaveTried() { const ids = Object.keys(LRN.tried); if (ids.length > 3000) ids.slice(0, ids.length - 3000).forEach(k => delete LRN.tried[k]); store.set('lrn.tried', JSON.stringify(LRN.tried)); }
+
+/* One learning session. Ends at the end of the hours, when the list runs out, on Stop, or when
+   Spotify starts playing somewhere else. Spotify is paused at the end unless someone else took it over. */
+async function lrnSession(manual) {
+  if (LRN.busy) return; LRN.busy = true; LRN.stopReq = false; store.set('lrn.active', '1');
+  let dev = null, prevVol = null, captured = false, yielded = false, learned = 0, failsInRow = 0, reason = 'finished the list';
+  $('lrNow').hidden = true; $('lrStop').hidden = false;
+  try {
+    if (!CKF) throw new Error('Night learning only runs in the Windows program.');
+    if (!SP.tok) throw new Error('Spotify is not linked.');
+    if (!lrnHasScopes()) throw new Error('Spotify needs to be signed in again so the program can read your listening history (Spotify settings, then Connect).');
+    lrnSay('Finding this PC in Spotify…');
+    let d = await lrnDevice();
+    if (!d.device && CKF.openSpotify) { CKF.openSpotify(); for (let i = 0; i < 10 && !d.device; i++) { await sleep(3000); d = await lrnDevice(); } }
+    dev = d.device;
+    if (!dev) throw new Error('Spotify on this PC was not found' + (d.list.length ? ' (Spotify sees: ' + d.list.map(x => x.name).join(', ') + ')' : '') + '. Open Spotify here, or pick the device under Night learning.');
+    const pl = await spJson('GET', '/me/player');
+    if (LRN.yieldOn && pl && pl.is_playing && pl.device && pl.device.id !== dev.id) { yielded = true; reason = 'Spotify was playing on ' + pl.device.name; return; }
+    lrnSay('Reading your Spotify history…');
+    const queue = await lrnQueue();
+    if (!queue.length) { reason = 'nothing new to learn'; return; }
+    lrnLog('start', (manual ? 'Learning test started' : 'Night learning started') + ': ' + queue.length + ' songs to go, on ' + dev.name + '.');
+    if (dev.volume_percent != null && dev.volume_percent < 40) { prevVol = dev.volume_percent; await spCall('PUT', '/me/player/volume?volume_percent=80&device_id=' + encodeURIComponent(dev.id)); }
+    if (CKF.keepAwake) CKF.keepAwake(true);
+    const cap = await CKF.learnCapture();
+    if (!cap || !cap.ok) throw new Error('The program could not start muted listening' + (cap && cap.error ? ' (' + cap.error + ')' : '') + '.');
+    captured = true;
+    for (const tr of queue) {
+      if (LRN.stopReq) { reason = 'stopped'; break; }
+      if (!manual && !lrnInWindow(new Date(), LRN.from, LRN.to)) { reason = 'the learning hours ended'; break; }
+      if (manual && learned >= 3 && !lrnInWindow(new Date(), LRN.from, LRN.to)) { reason = 'the 3-song test finished'; break; }
+      if (!running || !stream) throw new Error('Muted listening stopped by itself.');
+      lrnSay('Learning ' + tr.title + ' · ' + tr.artist);
+      await spCall('PUT', '/me/player/play?device_id=' + encodeURIComponent(dev.id), { uris: [tr.uri] });
+      let ok = false;
+      for (let i = 0; i < 12; i++) { await sleep(1000); const p = await spJson('GET', '/me/player').catch(() => null); if (p && p.item && p.item.id === tr.id && p.is_playing) { ok = true; break; } }
+      if (!ok) { LRN.tried[tr.id] = { n: ((LRN.tried[tr.id] || {}).n || 0) + 1, at: Date.now() }; lrnSaveTried(); if (++failsInRow >= 4) throw new Error('Spotify would not play the songs it was sent.'); continue; }
+      failsInRow = 0;
+      const c = LRN.cur = { id: tr.id, title: tr.title, artist: tr.artist, dur: tr.dur, t0: ctx.currentTime, frames: [], flux: [], pos: [], eSum: 0, eN: 0 }; LRN.prevHi = null;
+      let pausedSince = 0, done = false, lastPos = 0;
+      while (!done) {
+        await sleep(2000);
+        if (LRN.stopReq) { reason = 'stopped'; break; }
+        const t0 = Date.now(), p = await spJson('GET', '/me/player').catch(() => null), lat = (Date.now() - t0) / 2;
+        if (!p || !p.item || !p.device) continue;
+        const nearEnd = lastPos >= tr.dur - 6000; // the song ran out between two looks
+        if (p.device.id !== dev.id) { yielded = true; reason = 'Spotify started playing on ' + p.device.name; break; }
+        if (p.item.id !== tr.id) { if (nearEnd) { done = true; break; } if (LRN.yieldOn) { yielded = true; reason = 'Spotify started playing something else'; break; } done = true; break; }
+        if (!p.is_playing) { if (nearEnd || p.progress_ms >= tr.dur - 6000) { done = true; break; } pausedSince = pausedSince || Date.now(); if (Date.now() - pausedSince > 8000) { yielded = true; reason = 'Spotify was paused by someone'; break; } continue; }
+        pausedSince = 0; lastPos = p.progress_ms;
+        c.pos.push([ctx.currentTime - lat / 1000, p.progress_ms]);
+        if (c.eN > 200 && ctx.currentTime - c.t0 > 10 && c.eSum / c.eN < 0.002) throw new Error('Muted listening heard nothing, so muting may also silence what the program hears. Nothing was learned.');
+        if (p.progress_ms >= tr.dur - 5000) { await sleep(Math.max(0, tr.dur - p.progress_ms - 1200)); done = true; } // stop just before Spotify's autoplay can start
+      }
+      LRN.cur = null;
+      if (yielded || LRN.stopReq) break;
+      const chart = lrnChart(c);
+      LRN.tried[tr.id] = { n: ((LRN.tried[tr.id] || {}).n || 0) + 1, at: Date.now(), ok: !!chart }; lrnSaveTried();
+      if (!chart || chart.tl.length < 4) { lrnLog('skip', 'Could not learn ' + tr.title + ' (too little heard).'); continue; }
+      const prev = RP.map[tr.id] || {};
+      RP.map[tr.id] = { tl: chart.tl, plays: prev.plays || 0, at: Date.now(), title: tr.title, artist: tr.artist, src: 'learned', key: chart.key, bpm: chart.bpm, cover: +chart.cover.toFixed(2) };
+      rpSave(); rpSettings(); learned++;
+      lrnLog('song', 'Learned ' + tr.title + ' · ' + tr.artist + ': ' + chart.keyName + ', about ' + Math.round(chart.bpm) + ' BPM, ' + chart.tl.length + ' chord changes.');
+    }
+  } catch (e) {
+    reason = e.message || String(e); lrnLog('error', 'Learning stopped: ' + reason);
+  } finally {
+    LRN.cur = null;
+    if (captured) stopAll(); // ends the muted capture; Windows sound comes back
+    if (CKF && CKF.keepAwake) CKF.keepAwake(false);
+    if (dev && !yielded) { // pause, check it took, once more if not
+      let paused = false;
+      for (let i = 0; i < 2 && !paused; i++) {
+        await spCall('PUT', '/me/player/pause?device_id=' + encodeURIComponent(dev.id)).catch(() => {});
+        await sleep(2000);
+        const p = await spJson('GET', '/me/player').catch(() => null);
+        paused = !p || !p.is_playing || (p.device && p.device.id !== dev.id);
+      }
+      if (!paused) lrnLog('error', 'Spotify did not pause after learning. Pause it on the PC.');
+    }
+    if (dev && prevVol != null && !yielded) await spCall('PUT', '/me/player/volume?volume_percent=' + prevVol + '&device_id=' + encodeURIComponent(dev.id)).catch(() => {});
+    store.set('lrn.active', '0');
+    if (learned || yielded || reason !== 'finished the list') lrnLog('end', 'Learning ended: ' + reason.replace(/\.$/, '') + '. ' + learned + (learned === 1 ? ' song' : ' songs') + ' learned' + (yielded ? '; Spotify was left playing' : '; Spotify paused') + '.');
+    LRN.busy = false; LRN.stopReq = false; $('lrNow').hidden = false; $('lrStop').hidden = true;
+    LRN.nextTry = Date.now() + (yielded ? 15 : 30) * 60000;
+    if (!yielded && !manual && !/stopped/.test(reason)) { LRN.night = lrnNightKey(new Date(), LRN.from); store.set('lrn.night', LRN.night); }
+    lrnSay(reason ? 'Last session: ' + reason.replace(/\.$/, '') + '.' : '');
+  }
+}
+HLX.lrnSession = lrnSession;
+function lrnTick() {
+  if (!LRN.on || LRN.busy || !CKF || !SP.tok || Date.now() < LRN.nextTry) return;
+  const now = new Date(); if (!lrnInWindow(now, LRN.from, LRN.to)) return;
+  if (LRN.night === lrnNightKey(now, LRN.from)) return; // finished tonight already
+  if (running) return; // someone is listening with the program
+  lrnSession(false);
+}
+setInterval(lrnTick, 60000);
+if (store.get('lrn.active', '0') === '1') { store.set('lrn.active', '0'); lrnLog('error', 'The last learning session did not finish (the program closed). If the PC has no sound, check that Windows sound is not muted.'); }
+
+// --- settings ---
+{
+  const hours = sel => { $(sel).innerHTML = Array.from({ length: 24 }, (_, h) => `<option value="${h}">${new Date(2000, 0, 1, h).toLocaleTimeString([], { hour: 'numeric' })}</option>`).join(''); };
+  hours('lrFrom'); hours('lrTo');
+  $('lrOn').checked = LRN.on; $('lrFrom').value = String(LRN.from); $('lrTo').value = String(LRN.to); $('lrYield').checked = LRN.yieldOn;
+  $('lrOn').onchange = e => { LRN.on = e.target.checked; store.set('lrn.on', LRN.on ? '1' : '0'); };
+  $('lrFrom').onchange = e => { LRN.from = +e.target.value; store.set('lrn.from', String(LRN.from)); };
+  $('lrTo').onchange = e => { LRN.to = +e.target.value; store.set('lrn.to', String(LRN.to)); };
+  $('lrYield').onchange = e => { LRN.yieldOn = e.target.checked; store.set('lrn.yield', LRN.yieldOn ? '1' : '0'); };
+  const devOpts = list => { $('lrDev').innerHTML = '<option value="">This PC (' + esc((CKF && CKF.hostname) || 'found by name') + ')</option>' + list.map(d => `<option value="${esc(d.name)}">${esc(d.name)} (${esc(d.type)})</option>`).join(''); $('lrDev').value = LRN.devName; };
+  devOpts(LRN.devName ? [{ name: LRN.devName, type: 'saved' }] : []);
+  $('lrDev').onchange = e => { LRN.devName = e.target.value; store.set('lrn.dev', LRN.devName); };
+  $('lrDevFind').onclick = async () => { try { const d = await lrnDevice(); devOpts(d.list); lrnSay(d.device ? 'Found ' + d.device.name + '.' : 'Spotify on this PC is not open, or has another name. Pick it from the list.'); } catch (e) { lrnSay(e.message); } };
+  $('lrNow').onclick = () => lrnSession(true);
+  $('lrStop').onclick = () => { LRN.stopReq = true; lrnSay('Stopping after this moment…'); };
+  if (!CKF) { ['lrOn', 'lrFrom', 'lrTo', 'lrYield', 'lrDev', 'lrDevFind', 'lrNow'].forEach(id => $(id).disabled = true); lrnSay('Night learning runs in the Windows program only.'); }
+  else if (SP.tok && !lrnHasScopes()) lrnSay('Sign in to Spotify again (Spotify settings, then Connect) so the program can read your listening history.');
+  lrnRenderLog();
+}
+
+// --- updates (Windows program only) ---
+if (CKF && CKF.update) {
+  const show = s => {
+    $('upVer').textContent = 'Version ' + (CKF.version || '?');
+    $('upState').textContent = s && s.text || '';
+    $('upInstall').hidden = !(s && s.ready);
+    const bar = $('upBar'); bar.hidden = !(s && s.ready); if (s && s.ready) $('upBarText').textContent = 'Version ' + s.version + ' is ready to install. The program closes for a moment and opens again.';
+  };
+  CKF.update.onStatus(s => {
+    show(s);
+    if (s && s.ready && !running && !LRN.busy) { // nobody is listening: install after a quiet minute
+      clearTimeout(show.t); show.t = setTimeout(() => { if (!running && !LRN.busy) CKF.update.install(); }, 90000);
+    }
+  });
+  $('upCheck').onclick = () => CKF.update.check();
+  $('upInstall').onclick = $('upBarGo').onclick = () => CKF.update.install();
+  $('upBarLater').onclick = () => { $('upBar').hidden = true; clearTimeout(show.t); };
+  $('upTokSave').onclick = async () => { const v = $('upTok').value.trim(); $('upTok').value = ''; const r = await CKF.update.setToken(v); $('upState').textContent = r && r.ok ? (v ? 'Access token saved on this PC.' : 'Access token removed.') : 'Could not save the token: ' + (r && r.error); CKF.update.check(); };
+  CKF.update.status().then(show);
+} else { const f = $('upSet'); if (f) f.hidden = true; }
+
+$('steady').value = store.get('steady', 'steady');
+$('steady').onchange = e => { store.set('steady', e.target.value); applySteady(); };
+$('noteHold').value = store.get('noteHold', '200');
+$('noteHold').onchange = e => store.set('noteHold', e.target.value);
 HLX.__eval = s => eval(s); // test hook: lets the test page read and set this script's state
 
 // --- run as an app: a desktop shortcut to Chrome/Edge --app=<this file> (no install, no admin) ---

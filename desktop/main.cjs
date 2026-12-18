@@ -4,15 +4,19 @@
 //  1. "System audio" captures Windows playback directly (WASAPI loopback), with no screen-share picker.
 //  2. Spotify sign-in happens in a small window and finishes by itself (no copy-paste of the address).
 //  3. Spotify and the song databases answer the page even where their servers refuse browser pages (CORS).
+//  4. Night learning: muted system-audio capture, keeping the PC awake during the learning hours, opening Spotify.
+//  5. Updates from GitHub Releases, checked at launch and daily (see updater.cjs).
 // It installs per user, needs no admin, adds no services, drivers or startup entries, and only reaches
 // the sites listed in API_HOSTS plus Spotify's sign-in pages.
 const path = require('node:path');
-const { app, BrowserWindow, session, desktopCapturer, shell, Menu } = require('electron');
+const os = require('node:os');
+const { app, BrowserWindow, session, desktopCapturer, shell, Menu, ipcMain, powerSaveBlocker, net, safeStorage } = require('electron');
 const policy = require('./policy.cjs');
+const updaterLib = require('./updater.cjs');
 
 const APP_NAME = 'Consolidated Keys & Frequencies';
 const INDEX = path.join(__dirname, '..', 'app', 'index.html');
-let win = null;
+let win = null, captureMode = 'loopback', awakeId = null, updater = null;
 
 app.setName(APP_NAME);
 if (process.platform === 'win32') app.setAppUserModelId('com.ckf.keysandfrequencies');
@@ -38,7 +42,7 @@ function start() {
   ses.setDisplayMediaRequestHandler((request, callback) => {
     if (!policy.isAppPage(request.frame && request.frame.url)) { callback({}); return; }
     desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 0, height: 0 } })
-      .then(sources => callback(sources.length ? { video: sources[0], audio: 'loopback' } : {}))
+      .then(sources => callback(sources.length ? { video: sources[0], audio: captureMode } : {}))
       .catch(() => callback({}));
   });
 
@@ -58,7 +62,7 @@ function start() {
     width: 1400, height: 900, minWidth: 720, minHeight: 480,
     title: APP_NAME, backgroundColor: '#0b0d12', autoHideMenuBar: true, show: false,
     icon: path.join(__dirname, 'app-icon.png'),
-    webPreferences: { contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: false, backgroundThrottling: false }
+    webPreferences: { contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: false, backgroundThrottling: false, preload: path.join(__dirname, 'preload.cjs') }
   });
   win.on('page-title-updated', e => e.preventDefault());
   win.once('ready-to-show', () => win.show());
@@ -77,7 +81,41 @@ function start() {
   // 2. Spotify sign-in window: catch the redirect back to 127.0.0.1:8888 and hand it to the page.
   wc.on('did-create-window', child => watchAuthWindow(child));
 
+  wireBridge();
   win.loadFile(INDEX);
+  updater.start();
+}
+
+// 4 and 5: what the page may ask of the program through window.ckf (preload.cjs). Only the main window's page.
+function fromApp(e) { return !!(win && e.sender === win.webContents && policy.isAppPage(e.senderFrame && e.senderFrame.url)); }
+function wireBridge() {
+  updater = updaterLib.create({ app, net, safeStorage, send: s => { if (win && !win.isDestroyed()) win.webContents.send('ckf:updateStatus', s); }, log: (...a) => console.warn(...a) });
+  ipcMain.on('ckf:info', e => { e.returnValue = fromApp(e) ? { hostname: os.hostname(), version: app.getVersion() } : {}; });
+  // Muted capture: the page starts system audio once with Windows playback muted ("loopbackWithMute"),
+  // so learning songs at night makes no sound. Windows sound comes back when the capture stops.
+  ipcMain.handle('ckf:learnCapture', async e => {
+    if (!fromApp(e)) return { ok: false, error: 'refused' };
+    captureMode = 'loopbackWithMute';
+    try {
+      return await win.webContents.executeJavaScript('HLX.lrnCapture().then(function(){return {ok:true};}).catch(function(e){return {ok:false,error:String(e&&e.message||e)};})', true);
+    } catch (err) { return { ok: false, error: String(err && err.message || err) }; }
+    finally { captureMode = 'loopback'; }
+  });
+  // Keeps the PC from sleeping only while a learning session runs.
+  ipcMain.handle('ckf:keepAwake', (e, on) => {
+    if (!fromApp(e)) return false;
+    if (on && awakeId == null) awakeId = powerSaveBlocker.start('prevent-app-suspension');
+    if (!on && awakeId != null) { powerSaveBlocker.stop(awakeId); awakeId = null; }
+    return awakeId != null;
+  });
+  ipcMain.handle('ckf:openSpotify', e => { if (fromApp(e)) shell.openExternal('spotify:').catch(() => {}); return true; });
+  ipcMain.handle('ckf:update', (e, what) => {
+    if (!fromApp(e)) return null;
+    if (what === 'check') return updater.check();
+    if (what === 'install') return updater.install();
+    return updater.status();
+  });
+  ipcMain.handle('ckf:updateToken', (e, t) => fromApp(e) ? updater.setToken(t) : { ok: false, error: 'refused' });
 }
 
 function authWindowOptions() {

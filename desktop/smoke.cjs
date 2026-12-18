@@ -48,7 +48,17 @@ async function run(w) {
   ok('page loaded with its engine', await js('typeof HLX === "object" && typeof HarmonyEngine !== "undefined"'));
   ok('window title is the program name', w.getTitle() === 'Consolidated Keys & Frequencies', w.getTitle());
   ok('browser-shortcut button hidden', await js('getComputedStyle(document.getElementById("bApp")).display === "none"'));
-  ok('12 view tabs', (await js('document.querySelectorAll("#vtabs button").length')) >= 12);
+  ok('20 view tabs', (await js('document.querySelectorAll("#vtabs button").length')) >= 20);
+  const bridge = await js('JSON.stringify({h: window.ckf && window.ckf.hostname, v: window.ckf && window.ckf.version, f: window.ckf && typeof window.ckf.learnCapture, u: window.ckf && typeof window.ckf.update.check, node: typeof require})');
+  const b = JSON.parse(bridge);
+  ok('bridge: hostname and version, no Node in the page', b.h === require('node:os').hostname() && b.v === require('electron').app.getVersion() && b.f === 'function' && b.u === 'function' && b.node === 'undefined', bridge);
+  ok('night learning and updates settings are live', await js('!document.getElementById("lrNow").disabled && !document.getElementById("upSet").hidden'));
+  const awake = await js('window.ckf.keepAwake(true)'); const asleep = await js('window.ckf.keepAwake(false)');
+  ok('keep-awake turns on and off', awake === true && asleep === false);
+  const lc = await js('window.ckf.learnCapture()');
+  ok('muted capture call answers (no Windows loopback here)', lc && typeof lc.ok === 'boolean' && (lc.ok || typeof lc.error === 'string'), JSON.stringify(lc));
+  const upd = await js('window.ckf.update.status()');
+  ok('updater answers', upd && typeof upd.text === 'string', upd && upd.text);
 
   // CORS: listed host readable, unlisted host blocked.
   ok('ReccoBeats readable from the page', await js('fetch("https://api.reccobeats.com/v1/audio-features?ids=x").then(r=>r.json()).then(j=>j.content[0].tempo===120).catch(e=>false)'));

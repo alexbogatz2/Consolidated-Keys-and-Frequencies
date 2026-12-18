@@ -1,7 +1,7 @@
 {
   "name": "consolidated-keys-and-frequencies",
   "productName": "Consolidated Keys & Frequencies",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
   "description": "Live key, chord and tempo visualizer for the CKF sound system",
   "author": "CKF",
@@ -67,6 +67,9 @@
       "createStartMenuShortcut": true,
       "shortcutName": "Consolidated Keys & Frequencies",
       "upgradeCode": "6F2C3E1A-8B4D-4E7A-9C51-2D7B0E4F9A63"
-    }
+    },
+    "asarUnpack": [
+      "desktop/update-install.cjs"
+    ]
   }
 }

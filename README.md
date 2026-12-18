@@ -1,10 +1,16 @@
 # Consolidated Keys & Frequencies
 
-Windows desktop program around the Harmony Lens page (app/index.html, built from Harmony-Lens-v4.html by prepare-app.py).
+Windows desktop program around the Harmony Lens page (app/index.html, built by prepare-app.py from the v5 page).
 
 - System audio: direct Windows loopback capture, no share picker.
 - Spotify sign-in: opens in a small window and finishes by itself.
+- Steadier chords: chord changes are decided once per heard beat, with a key prior and hysteresis (Settings, Display: steadiness and note hold).
+- Analyzers: oscilloscope, goniometer, spectrum, spectrogram, loudness (LUFS), tuner, phase, sub/mains split.
+- Night learning (Settings, Night learning): between the set hours (default 6 PM to 3 AM) the program plays songs from the Spotify history on this PC's Spotify app, with Windows playback muted ("loopbackWithMute"), listens to each whole song and stores a chord chart by Spotify track ID. Charts show ahead of the music and steady the live chords. It yields when Spotify plays on another device, keeps the PC awake only during a session, pauses Spotify and puts the volume back at the end. Needs the Spotify scopes user-read-recently-played, user-top-read, user-library-read (sign in again once).
+- Updates (Settings, Updates): checks GitHub Releases on alexbogatz2/Consolidated-Keys-and-Frequencies-Releases at launch and daily, downloads the MSI, checks size and SHA-256 against manifest.json, and installs with a small helper (desktop/update-install.cjs) when nobody is listening or when the user presses Install. A private release list needs a read-only access token, saved with Windows DPAPI (safeStorage).
 - Per-user install (MSI, perMachine false), unsigned, same packaging as CKF Label Studio. No admin, services, drivers or startup entries.
 
-Build: `npm ci && npm test && npm run dist:win` on Windows (GitHub Actions workflow included), or `npm run dist:zip` for the portable zip on Linux.
+Build: `npm ci && npm test && npm run dist:win` on Windows (GitHub Actions workflow builds the MSI and manifest.json), or `npm run dist:zip` for the portable zip on Linux.
 Smoke test (Linux, needs xvfb and /tmp/ckfsmoke cert): `xvfb-run -a npx electron --no-sandbox desktop/smoke.cjs`.
+
+Publishing an update: bump "version" in package.json, push to main, then create release `v<version>` in the Releases repo with the MSI and manifest.json from the workflow's artifact.
