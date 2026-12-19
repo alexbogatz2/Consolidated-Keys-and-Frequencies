@@ -4779,12 +4779,37 @@ HLX.lrnChart = lrnChart;
 function lrnHintAt(m, ms) { let h = null; for (const e of m.tl) { if (e[0] <= ms) h = e; else break; } return h ? { root: h[1], q: h[2] } : null; }
 HLX.lrnHintAt = lrnHintAt;
 
+/* Pause Spotify on this PC and confirm it took. A failed look counts as not confirmed. */
+async function lrnPauseConfirmed(dev, tries) {
+  for (let i = 0; i < tries; i++) {
+    await spCall('PUT', '/me/player/pause?device_id=' + encodeURIComponent(dev.id)).catch(() => {});
+    await sleep(2000);
+    let p; try { p = await spJson('GET', '/me/player'); } catch (e) { continue; }
+    if (!p || !p.is_playing || (p.device && p.device.id !== dev.id)) return true;
+  }
+  return false;
+}
+/* Keeps Windows muted (the capture open) and tries to stop Spotify again every minute until it is
+   confirmed stopped, then lets sound come back. Pressing Stop ends it by hand. */
+function lrnHoldMute(dev) {
+  LRN.holding = true;
+  const msg = 'Spotify did not confirm it stopped after learning, so Windows sound stays muted. Pause Spotify on this PC, then press Stop.';
+  lrnLog('error', msg); say(msg);
+  const t = setInterval(async () => {
+    if (!running || !stream) { clearInterval(t); LRN.holding = false; return; }
+    if (await lrnPauseConfirmed(dev, 1)) { clearInterval(t); await sleep(1000); if (running && stream) stopAll(); LRN.holding = false; say(''); lrnLog('end', 'Spotify stopped; Windows sound is back.'); }
+  }, 60000);
+  LRN.holdTimer = t;
+}
+HLX.lrnPauseConfirmed = lrnPauseConfirmed;
 function lrnSaveTried() { const ids = Object.keys(LRN.tried); if (ids.length > 3000) ids.slice(0, ids.length - 3000).forEach(k => delete LRN.tried[k]); store.set('lrn.tried', JSON.stringify(LRN.tried)); }
 
 /* One learning session. Ends at the end of the hours, when the list runs out, on Stop, or when
    Spotify starts playing somewhere else. Spotify is paused at the end unless someone else took it over. */
 async function lrnSession(manual) {
-  if (LRN.busy) return; LRN.busy = true; LRN.stopReq = false; store.set('lrn.active', '1');
+  if (LRN.busy) return;
+  if (LRN.holding) { lrnSay('Windows sound is held muted until Spotify stops. Pause Spotify on this PC, then press Stop.'); return; }
+  LRN.busy = true; LRN.stopReq = false; store.set('lrn.active', '1');
   let dev = null, prevVol = null, captured = false, yielded = false, learned = 0, failsInRow = 0, reason = 'finished the list';
   $('lrNow').hidden = true; $('lrStop').hidden = false;
   try {
@@ -4794,7 +4819,7 @@ async function lrnSession(manual) {
     lrnSay('Finding this PC in Spotify…');
     let d = await lrnDevice();
     if (!d.device && CKF.openSpotify) { CKF.openSpotify(); for (let i = 0; i < 10 && !d.device; i++) { await sleep(3000); d = await lrnDevice(); } }
-    dev = d.device;
+    dev = d.device; LRN.devId = dev && dev.id;
     if (!dev) throw new Error('Spotify on this PC was not found' + (d.list.length ? ' (Spotify sees: ' + d.list.map(x => x.name).join(', ') + ')' : '') + '. Open Spotify here, or pick the device under Night learning.');
     const pl = await spJson('GET', '/me/player');
     if (LRN.yieldOn && pl && pl.is_playing && pl.device && pl.device.id !== dev.id) { yielded = true; reason = 'Spotify was playing on ' + pl.device.name; return; }
@@ -4848,21 +4873,19 @@ async function lrnSession(manual) {
     reason = e.message || String(e); lrnLog('error', 'Learning stopped: ' + reason);
   } finally {
     LRN.cur = null;
-    if (captured) stopAll(); // ends the muted capture; Windows sound comes back
-    if (CKF && CKF.keepAwake) CKF.keepAwake(false);
-    if (dev && !yielded) { // pause, check it took, once more if not
-      let paused = false;
-      for (let i = 0; i < 2 && !paused; i++) {
-        await spCall('PUT', '/me/player/pause?device_id=' + encodeURIComponent(dev.id)).catch(() => {});
-        await sleep(2000);
-        const p = await spJson('GET', '/me/player').catch(() => null);
-        paused = !p || !p.is_playing || (p.device && p.device.id !== dev.id);
-      }
-      if (!paused) lrnLog('error', 'Spotify did not pause after learning. Pause it on the PC.');
-    }
+    // Order matters: Windows sound stays muted (the capture stays open) until Spotify on this PC is
+    // confirmed stopped. Only then does the capture end and sound come back. If Spotify cannot be
+    // confirmed stopped, the program keeps it muted and keeps trying.
+    let quiet = yielded; // someone else took Spotify over: their playback, their sound
+    if (dev && !yielded) quiet = await lrnPauseConfirmed(dev, 3);
     if (dev && prevVol != null && !yielded) await spCall('PUT', '/me/player/volume?volume_percent=' + prevVol + '&device_id=' + encodeURIComponent(dev.id)).catch(() => {});
+    if (captured && running && stream) {
+      if (quiet || !dev) { if (!yielded) await sleep(1000); stopAll(); } // ends the muted capture; Windows sound comes back
+      else lrnHoldMute(dev);
+    }
+    if (CKF && CKF.keepAwake) CKF.keepAwake(false);
     store.set('lrn.active', '0');
-    if (learned || yielded || reason !== 'finished the list') lrnLog('end', 'Learning ended: ' + reason.replace(/\.$/, '') + '. ' + learned + (learned === 1 ? ' song' : ' songs') + ' learned' + (yielded ? '; Spotify was left playing' : '; Spotify paused') + '.');
+    if (learned || yielded || reason !== 'finished the list') lrnLog('end', 'Learning ended: ' + reason.replace(/\.$/, '') + '. ' + learned + (learned === 1 ? ' song' : ' songs') + ' learned' + (yielded ? '; Spotify was left playing' : LRN.holding ? '; Spotify did not confirm it stopped, so Windows sound stays muted' : '; Spotify paused') + '.');
     LRN.busy = false; LRN.stopReq = false; $('lrNow').hidden = false; $('lrStop').hidden = true;
     LRN.nextTry = Date.now() + (yielded ? 15 : 30) * 60000;
     if (!yielded && !manual && !/stopped/.test(reason)) { LRN.night = lrnNightKey(new Date(), LRN.from); store.set('lrn.night', LRN.night); }
@@ -4871,13 +4894,18 @@ async function lrnSession(manual) {
 }
 HLX.lrnSession = lrnSession;
 function lrnTick() {
-  if (!LRN.on || LRN.busy || !CKF || !SP.tok || Date.now() < LRN.nextTry) return;
+  if (!LRN.on || LRN.busy || LRN.holding || !CKF || !SP.tok || Date.now() < LRN.nextTry) return;
   const now = new Date(); if (!lrnInWindow(now, LRN.from, LRN.to)) return;
   if (LRN.night === lrnNightKey(now, LRN.from)) return; // finished tonight already
   if (running) return; // someone is listening with the program
   lrnSession(false);
 }
 setInterval(lrnTick, 60000);
+// If the program closes during learning, Windows sound comes back at once, so ask Spotify to pause on the way out.
+window.addEventListener('pagehide', () => {
+  if (!(LRN.busy || LRN.holding) || !SP.tok || !LRN.devId) return;
+  try { fetch('https://api.spotify.com/v1/me/player/pause?device_id=' + encodeURIComponent(LRN.devId), { method: 'PUT', keepalive: true, headers: { Authorization: 'Bearer ' + SP.tok.access } }); } catch (e) {}
+});
 if (store.get('lrn.active', '0') === '1') { store.set('lrn.active', '0'); lrnLog('error', 'The last learning session did not finish (the program closed). If the PC has no sound, check that Windows sound is not muted.'); }
 
 // --- settings ---

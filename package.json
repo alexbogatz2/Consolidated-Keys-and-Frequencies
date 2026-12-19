@@ -1,7 +1,7 @@
 {
   "name": "consolidated-keys-and-frequencies",
   "productName": "Consolidated Keys & Frequencies",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "private": true,
   "description": "Live key, chord and tempo visualizer for the CKF sound system",
   "author": "CKF",
