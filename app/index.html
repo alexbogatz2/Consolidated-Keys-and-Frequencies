@@ -280,7 +280,7 @@ audio{height:36px;max-width:280px}
         <label><input type="checkbox" id="tfPrior"> Start each song in that key, then let the ears confirm or correct it</label>
         <label><input type="checkbox" id="tfQueue"> Look up the next song in the Spotify queue early</label>
         <label><input type="checkbox" id="tfSp"> Spotify's own song data</label>
-        <div><button id="tfTest">Test my app's access</button> <span id="tfTestOut" class="set-note"></span></div>
+        <div><button id="tfTest">Test song-data sources</button> <span id="tfTestOut" class="set-note"></span></div>
         <label>GetSongBPM API key <input id="tfGsb" spellcheck="false" autocomplete="off" placeholder="optional"></label>
         <label><input type="checkbox" id="tfRb"> ReccoBeats song data by Spotify ID (free, no key needed)</label>
         <p class="set-note">GetSongBPM asks apps that use its data to credit it: <a href="https://getsongbpm.com" target="_blank" rel="noopener">key and tempo data by GetSongBPM.com</a>.</p>
@@ -2684,7 +2684,7 @@ async function fromGetSongBPM(tr) {
   await gate('gsb', 1500);
   const q = 'song:' + tr.title.replace(/\(.*?\)|\[.*?\]| - .*$/g, '').trim() + (tr.artist ? ' artist:' + tr.artist.split(',')[0] : '');
   const r = await fetch('https://api.getsong.co/search/?' + new URLSearchParams({ api_key: TF.gsb, type: 'both', lookup: q }));
-  if (r.status === 401 || r.status === 403) { TF.note = 'GetSongBPM refused the API key (' + r.status + '). Check it under Spotify settings.'; return null; }
+  if (r.status === 401 || r.status === 403) { TF.note = 'GetSongBPM refused the API key (' + r.status + '). Check it under Song data in Settings.'; return null; }
   if (!r.ok) return null;
   const j = await r.json(), list = Array.isArray(j.search) ? j.search : [];
   const want = norm(tr.artist.split(',')[0]), title = norm(tr.title);
@@ -2830,13 +2830,32 @@ $('tfSp').onchange = e => { TF.useSp = e.target.checked; store.set('tf.sp', TF.u
 $('tfRb').onchange = e => { TF.useRb = e.target.checked; store.set('tf.rb', TF.useRb ? '1' : '0'); if (TF.cur && TF.useRb) lookupFacts(TF.cur).then(() => { tfSeed(); tfRender(); }); };
 $('tfGsb').onchange = e => { TF.gsb = e.target.value.trim(); store.set('tf.gsb', TF.gsb); if (TF.cur) lookupFacts(TF.cur).then(() => { tfSeed(); tfRender(); }); };
 $('tfTest').onclick = async () => {
-  const out = $('tfTestOut'); if (!SP.tok) { out.textContent = 'Link Spotify first.'; return; }
-  const id = SP.now && /^[0-9A-Za-z]{22}$/.test(SP.now.id) ? SP.now.id : '11dFghVXANMlKmJXsNCbNl';
-  out.textContent = 'Asking Spotify…';
-  const res = [];
-  for (const [name, path] of [['Song data (key, tempo)', '/audio-features/'], ['Full analysis (beats, sections)', '/audio-analysis/']]) {
-    try { const r = await spApi('GET', path + id); res.push(name + ': ' + (r.ok ? 'allowed' : r.status === 403 ? 'refused (403)' : 'answered ' + r.status)); if (r.ok && path === '/audio-features/') { TF.spBlockedUntil = 0; store.set('tf.spBlocked', '0'); TF.note = ''; } }
-    catch (e) { res.push(name + ': ' + e.message); }
+  const out = $('tfTestOut'), res = [];
+  out.textContent = 'Checking the song-data sources…';
+  // Spotify: apps made after Nov 2024 get 403 here for good; that is Spotify's rule, not a fault in this program.
+  if (!SP.tok) res.push('Spotify: not linked');
+  else {
+    const id = SP.now && /^[0-9A-Za-z]{22}$/.test(SP.now.id) ? SP.now.id : '11dFghVXANMlKmJXsNCbNl';
+    try {
+      const r = await spApi('GET', '/audio-features/' + id);
+      if (r.ok) { res.push('Spotify: allowed'); TF.spBlockedUntil = 0; store.set('tf.spBlocked', '0'); TF.note = ''; }
+      else res.push('Spotify: ' + (r.status === 403 ? 'closed to newer apps (403, expected; the others fill in)' : 'answered ' + r.status));
+    } catch (e) { res.push('Spotify: ' + e.message); }
+  }
+  // ReccoBeats: free, no key.
+  if (!TF.useRb) res.push('ReccoBeats: off');
+  else {
+    try { const r = await fetch('https://api.reccobeats.com/v1/audio-features?ids=11dFghVXANMlKmJXsNCbNl'); res.push('ReccoBeats: ' + (r.ok ? 'working' : 'answered ' + r.status)); }
+    catch (e) { res.push('ReccoBeats: unreachable (' + (e.message || 'blocked') + ')'); }
+  }
+  // GetSongBPM: needs the key typed above.
+  if (!TF.gsb) res.push('GetSongBPM: no API key');
+  else {
+    try {
+      const r = await fetch('https://api.getsong.co/search/?' + new URLSearchParams({ api_key: TF.gsb, type: 'both', lookup: 'song:enter sandman artist:metallica', limit: '1' }));
+      if (r.ok) { const j = await r.json(), s = j && Array.isArray(j.search) && j.search[0]; res.push('GetSongBPM: working' + (s && s.tempo ? ' (test song ' + s.tempo + ' BPM, ' + (s.key_of || '?') + ')' : '')); }
+      else res.push('GetSongBPM: ' + (r.status === 401 || r.status === 403 ? 'key refused (' + r.status + ')' : 'answered ' + r.status));
+    } catch (e) { res.push('GetSongBPM: unreachable (' + (e.message || 'blocked') + ')'); }
   }
   out.textContent = res.join('. ') + '.';
 };
