@@ -8,6 +8,9 @@ contextBridge.exposeInMainWorld('ckf', {
   learnCapture: () => ipcRenderer.invoke('ckf:learnCapture'),
   keepAwake: on => ipcRenderer.invoke('ckf:keepAwake', !!on),
   openSpotify: () => ipcRenderer.invoke('ckf:openSpotify'),
+  exportSong: doc => ipcRenderer.invoke('ckf:exportSong', doc),
+  exportInfo: () => ipcRenderer.invoke('ckf:exportInfo'),
+  openExports: () => ipcRenderer.invoke('ckf:openExports'),
   update: {
     check: () => ipcRenderer.invoke('ckf:update', 'check'),
     install: () => ipcRenderer.invoke('ckf:update', 'install'),

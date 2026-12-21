@@ -173,6 +173,7 @@ audio{height:36px;max-width:280px}
     <div class="sp-row">
       <span id="spSong">This song: nothing heard yet</span>
       <label><input type="checkbox" id="autoReset" checked> Start fresh on each new song</label>
+      <label><input type="checkbox" id="autoExport" checked> Save each song for Claude (MIDI, chords, beats)</label> <button id="exportOpen" hidden>Open folder</button> <span id="exportWhere" class="set-note"></span>
       <details class="heard"><summary>Songs heard <span id="heardN"></span></summary><ol id="heard"></ol>
         <details class="hf"><summary>Filter</summary>
           <div class="hf-pre" id="hfPresets"><button data-p="clean">Clean</button><button data-p="balanced">Balanced</button><button data-p="all">Everything</button></div>
@@ -1776,6 +1777,82 @@ $('hfPresets').onclick = e => { const b = e.target.closest('button[data-p]'); if
 $('hfCombine').onchange = e => { hf.combine = e.target.checked; hfSave(); };
 $('hfShow').onchange = e => { hf.showN = +e.target.value; hfSave(); };
 hfSync();
+// --- song export for Claude: each song heard is saved as MIDI plus a JSON of chords, beats and notes ---
+// The desktop shell writes them to "My Drive/CKF Exports" when Google Drive for desktop is there
+// (so they sync and Claude can read them), else to Documents/CKF Exports.
+const REC = { frames: [], last: -1 }; // {t, k: [[midiIndex, level]...]} at 20 a second, keys at level >= 90 only
+function recFrame(t, lv, st) {
+  if (t - REC.last < 0.05) return; REC.last = t;
+  const k = []; for (let i = 0; i < lv.length; i++) if (lv[i] >= 90) k.push([i, lv[i]]);
+  REC.frames.push({ t, k, e: Math.round((st.energy || 0) * 100) / 100 });
+  if (REC.frames.length > 20 * 60 * 15) REC.frames.shift(); // 15 minutes at most
+}
+const NOTE_NAMES = ['C', 'C#', 'D', 'Eb', 'E', 'F', 'F#', 'G', 'Ab', 'A', 'Bb', 'B'];
+/* Frames of key levels -> note events. A key starts at level >= 150 held two frames, ends after two frames under 115. */
+function framesToNotes(frames, t0) {
+  const on = new Map(), out = [], ON = 150, OFF = 115;
+  const close = (i, s, tEnd) => { if (tEnd - s.t0 >= 0.08) out.push({ m: MIDI_LO + i, n: NOTE_NAMES[(MIDI_LO + i) % 12] + (Math.floor((MIDI_LO + i) / 12) - 1), t0: +(s.t0 - t0).toFixed(3), t1: +(tEnd - t0).toFixed(3), v: Math.min(127, Math.round(s.mx / 2)) }); };
+  for (let f = 0; f < frames.length; f++) {
+    const fr = frames[f], lev = new Map(fr.k);
+    for (const [i, l] of fr.k) {
+      const s = on.get(i);
+      if (s) { s.mx = Math.max(s.mx, l); s.low = l < OFF ? s.low + 1 : 0; }
+      else if (l >= ON) { const p = frames[f - 1], pl = p && (new Map(p.k)).get(i); if (pl >= ON) on.set(i, { t0: p.t, mx: Math.max(l, pl), low: 0 }); }
+    }
+    for (const [i, s] of [...on]) {
+      if (!lev.has(i)) s.low++;
+      if (s.low >= 2) { close(i, s, fr.t); on.delete(i); }
+    }
+  }
+  const tl = frames.length ? frames[frames.length - 1].t : t0;
+  for (const [i, s] of on) close(i, s, tl);
+  return out.sort((a, b) => a.t0 - b.t0 || a.m - b.m);
+}
+/* A small standard MIDI file: track 0 tempo, 4/4 and chord markers; track 1 the notes heard. */
+function midiFile(notes, chords, bpm) {
+  const PPQ = 480, tick = s => Math.max(0, Math.round(s * bpm / 60 * PPQ));
+  const vlq = n => { const b = [n & 127]; while ((n >>= 7)) b.unshift((n & 127) | 128); return b; };
+  const track = evs => { evs.sort((a, b) => a.at - b.at || a.o - b.o); const d = []; let last = 0; for (const e of evs) { d.push(...vlq(e.at - last), ...e.b); last = e.at; } d.push(0, 0xFF, 0x2F, 0); return [0x4D, 0x54, 0x72, 0x6B, (d.length >>> 24) & 255, (d.length >>> 16) & 255, (d.length >>> 8) & 255, d.length & 255, ...d]; };
+  const txt = (type, str) => { const u = Array.from(new TextEncoder().encode(str)); return [0xFF, type, ...vlq(u.length), ...u]; };
+  const us = Math.round(60e6 / bpm);
+  const t0 = [{ at: 0, o: 0, b: [0xFF, 0x51, 3, (us >> 16) & 255, (us >> 8) & 255, us & 255] }, { at: 0, o: 0, b: [0xFF, 0x58, 4, 4, 2, 24, 8] }];
+  for (const c of chords) t0.push({ at: tick(c.t0), o: 1, b: txt(6, c.name) });
+  const t1 = [{ at: 0, o: 0, b: txt(3, 'Heard') }];
+  for (const n of notes) { t1.push({ at: tick(n.t0), o: 2, b: [0x90, n.m, Math.max(1, n.v)] }); t1.push({ at: Math.max(tick(n.t0) + 1, tick(n.t1)), o: 1, b: [0x80, n.m, 0] }); }
+  const hdr = [0x4D, 0x54, 0x68, 0x64, 0, 0, 0, 6, 0, 1, 0, 2, (PPQ >> 8) & 255, PPQ & 255];
+  return new Uint8Array([...hdr, ...track(t0), ...track(t1)]);
+}
+function b64(u8) { let s = ''; for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000)); return btoa(s); }
+function exportSong(meta, kind) {
+  if (!window.ckf || !window.ckf.exportSong || !$('autoExport').checked || !eng || !ctx) return;
+  const t0 = songStartT, now = ctx.currentTime, frames = REC.frames.filter(f => f.t >= t0 - 0.01);
+  if (now - t0 < 20 || frames.length < 200) return; // too short to be a song
+  const key = eng.key, f = tfCurrent && tfCurrent();
+  const bpm = (f && f.bpm) || (BT.live && BT.live.conf > 0.12 ? BT.live.bpm : null);
+  const chords = songSegs(eng.segments, t0).map(s => ({ t0: +(s.start - t0).toFixed(2), t1: s.end == null ? +(now - t0).toFixed(2) : +(s.end - t0).toFixed(2), name: H.chordName(s.chord, key || s.key), roman: s.roman ? (s.roman.numeral || s.roman.base || null) : null }));
+  const notes = framesToNotes(frames, t0);
+  const chroma = V4.song.filter(s => s.t >= t0 - 0.01).map(s => ({ t: +(s.t - t0).toFixed(1), c: Array.from(s.c, v => Math.round(v * 100) / 100) }));
+  const d = new Date(), title = meta && meta.title || 'Song at ' + d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  const doc = { format: 'ckf-export/1', kind, app: window.ckf.version, savedAt: d.toISOString(), title, artist: meta && meta.artist || '', spotifyId: meta && meta.id || null,
+    seconds: +(now - t0).toFixed(1), key: key ? H.keyName(key) : null, bpm: bpm ? +bpm.toFixed(1) : null, bpmFrom: f && f.bpm ? (f.src || 'song data') : bpm ? 'heard' : null,
+    beat: BT.live && BT.live.conf > 0.12 ? { period: +BT.live.period.toFixed(4), ref: +(BT.live.ref - t0).toFixed(3), conf: +BT.live.conf.toFixed(2) } : null,
+    tuningCents: Math.round((eng.tuning || 0) * 100), overtoneFilter: globalThis.CKF_OVT || 'strong',
+    notesNote: 'notes are every key heard loud enough after the overtone filter: melody, harmony and bass together, not a clean melody',
+    chords, notes, chroma };
+  const mid = midiFile(notes, chords, bpm || 120);
+  const base = (d.toISOString().slice(0, 16).replace('T', ' ').replace(':', '') + ' - ' + (doc.artist ? doc.artist + ' - ' : '') + title).replace(/[\\/:*?"<>|]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 120);
+  window.ckf.exportSong({ base, json: JSON.stringify(doc), midi: b64(mid) }).then(r => { if (r && r.ok) $('exportWhere').textContent = 'Last saved: ' + r.file; else if (r && r.error) $('exportWhere').textContent = 'Not saved: ' + r.error; }).catch(() => {});
+}
+function exportChart(tr, rec) {
+  if (!window.ckf || !window.ckf.exportSong || !$('autoExport').checked) return;
+  const d = new Date(), doc = Object.assign({ format: 'ckf-export/1', kind: 'learned-chart', app: window.ckf.version, savedAt: d.toISOString(), spotifyId: tr.id, tlNote: 'tl is the learned chord timeline, positions in Spotify milliseconds' }, rec);
+  const base = ('chart - ' + (tr.artist ? tr.artist + ' - ' : '') + tr.title).replace(/[\\/:*?"<>|]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 120);
+  window.ckf.exportSong({ base, json: JSON.stringify(doc), midi: null }).catch(() => {});
+}
+if (window.ckf && window.ckf.exportInfo) window.ckf.exportInfo().then(i => { if (i && i.dir) { $('exportWhere').textContent = 'Saves to ' + i.dir; $('exportOpen').hidden = false; } }).catch(() => {});
+$('autoExport').checked = store.get('autoExport', '1') === '1';
+$('autoExport').onchange = e => store.set('autoExport', e.target.checked ? '1' : '0');
+$('exportOpen').onclick = () => window.ckf && window.ckf.openExports && window.ckf.openExports();
 function logSong() {
   if (!eng || !ctx) return;
   const sm = summarize(songSegs(eng.segments, songStartT), eng.key, ctx.currentTime);
@@ -1787,7 +1864,7 @@ function logSong() {
   store.set('heard', JSON.stringify(list)); renderHeard();
 }
 function songBoundary(meta) {
-  logSong(); songMeta = meta || null;
+  logSong(); try { exportSong(songMeta, 'heard'); } catch (e) { console.warn('export', e); } songMeta = meta || null;
   if ($('autoReset').checked && ctx && !lockKey) newEngine(); else if (ctx) songStartT = ctx.currentTime;
   tfBoundary();
 }
@@ -1800,7 +1877,9 @@ renderHeard();
 function afterAnalyse(st, t) {
   snaps.push(snapOf(st, t)); while (snaps.length && snaps[0].t < t - ahead - 1.5) snaps.shift();
   const col = noteColumn(bufHi, anHi.fftSize, bufLo, anLo.fftSize, ctx.sampleRate);
-  notesBuf.push({ t, v: levelsFromDb(col), on: st.energy > 0 });
+  const lv = levelsFromDb(col);
+  notesBuf.push({ t, v: lv, on: st.energy > 0 });
+  recFrame(t, lv, st);
   while (notesBuf.length && notesBuf[0].t < t - 31) notesBuf.shift();
   if (t - lastTensionT >= 0.25) {
     lastTensionT = t;
@@ -1813,7 +1892,7 @@ function afterAnalyse(st, t) {
   else if (gapArmed && st.energy > 0) { gapArmed = false; if (!SP.live()) songBoundary(null); }
   v4Frame(st, t); tfFrame(st, t); if (LRN.cur) lrnFrame(st, t);
 }
-function resetSongBuffers() { snaps.length = 0; notesBuf.length = 0; tensionBuf.length = 0; lastTensionT = -1; gapArmed = false; songStartT = ctx ? ctx.currentTime : 0; kbLev.fill(0); v4Reset(); beatsReset(); }
+function resetSongBuffers() { REC.frames.length = 0; REC.last = -1; snaps.length = 0; notesBuf.length = 0; tensionBuf.length = 0; lastTensionT = -1; gapArmed = false; songStartT = ctx ? ctx.currentTime : 0; kbLev.fill(0); v4Reset(); beatsReset(); }
 
 // --- views ---
 const VIEWS = [
@@ -2191,7 +2270,7 @@ async function spPoll() {
 }
 function spSetNow(n) {
   const prev = SP.now;
-  if (prev && n && prev.id !== n.id) songBoundary({ title: n.title, artist: n.artist });
+  if (prev && n && prev.id !== n.id) songBoundary({ title: n.title, artist: n.artist, id: n.id });
   else if (!prev && n) songMeta = { title: n.title, artist: n.artist };
   SP.now = n; spClockUpdate(n); spRender();
   if (!prev || !n || prev.id !== n.id) tfOnTrack(n);
@@ -4913,7 +4992,7 @@ async function lrnSession(manual) {
       if (!chart || chart.tl.length < 4) { lrnLog('skip', 'Could not learn ' + tr.title + ' (too little heard).'); continue; }
       const prev = RP.map[tr.id] || {};
       RP.map[tr.id] = { tl: chart.tl, plays: prev.plays || 0, at: Date.now(), title: tr.title, artist: tr.artist, src: 'learned', key: chart.key, bpm: chart.bpm, cover: +chart.cover.toFixed(2) };
-      rpSave(); rpSettings(); learned++;
+      rpSave(); rpSettings(); learned++; try { exportChart(tr, RP.map[tr.id]); } catch (e) {}
       lrnLog('song', 'Learned ' + tr.title + ' · ' + tr.artist + ': ' + chart.keyName + ', about ' + Math.round(chart.bpm) + ' BPM, ' + chart.tl.length + ' chord changes.');
     }
   } catch (e) {
