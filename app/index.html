@@ -257,6 +257,7 @@ audio{height:36px;max-width:280px}
         <label><input type="checkbox" id="ghost"> Show the next song faintly in the last 20 seconds of this one</label>
         <label><input type="checkbox" id="wake"> Keep the screen awake while listening</label>
         <label>Chord steadiness <select id="steady"><option value="quick">Quick (changes inside a beat)</option><option value="steady">Steady (on the beat)</option><option value="vsteady">Very steady</option><option value="classic">Classic (version 1 behaviour)</option></select></label>
+        <label>Overtone filter <select id="ovtFilter"><option value="off">off</option><option value="light">light</option><option value="strong">strong</option></select></label>
         <label>Light a piano key after the note holds for <select id="noteHold"><option value="0">no wait</option><option value="100">0.1 s</option><option value="200">0.2 s</option><option value="350">0.35 s</option><option value="500">0.5 s</option></select></label>
       </fieldset>
       <fieldset><legend>Night learning</legend>
@@ -769,15 +770,17 @@ audio{height:36px;max-width:280px}
       const loudest = Math.max(mxHi, mxLo);
       // harmonic sieve: shrink peaks that sit on 3rd/5th/6th/7th harmonics of a strong lower peak
       peaks.sort((a, b) => a.f - b.f);
+      const ovt = globalThis.CKF_OVT || 'strong', sieveH = ovt === 'strong' ? [3, 5, 6, 7, 9, 10] : [3, 5, 6, 7];
+      const sieveK = ovt === 'off' ? 1 : ovt === 'strong' ? 0.15 : 0.35, sieveDb = ovt === 'strong' ? 12 : 8;
       for (const pk of peaks) {
         pk.w = Math.max(0, pk.db - pk.floor);
         pk.w = pk.w * pk.w;
-        for (const h of [3, 5, 6, 7]) {
+        if (sieveK < 1) for (const h of sieveH) {
           const f0 = pk.f / h;
           if (f0 < 30) break;
           for (const q of peaks) {
             if (q.f > f0 * 1.025) break;
-            if (Math.abs(q.f - f0) / f0 < 0.02 && q.db > pk.db - 8) { pk.w *= 0.35; break; }
+            if (Math.abs(q.f - f0) / f0 < 0.02 && q.db > pk.db - sieveDb) { pk.w *= sieveK; break; }
           }
         }
         if (pk.f > 2000) pk.w *= 0.6;
@@ -1652,6 +1655,31 @@ function noteColumn(hi, hiFft, lo, loFft, sr) {
     }
   };
   scan(lo, loFft, MIDI_LO, 54); scan(hi, hiFft, 55, MIDI_LO + MIDI_N - 1);
+  return stripOvertones(out, globalThis.CKF_OVT || 'strong');
+}
+/* Overtone filter for per-key dB levels. A real note also lights keys at its 2nd..8th harmonics
+   (+12, +19, +24, +28, +31, +34, +36 semitones). Walking up from the lowest key, a key that sits on a
+   harmonic of a louder, still-real lower key and is not clearly louder than a harmonic would be is
+   pushed down, so the keyboard and waterfall show the notes played, not their overtones.
+   light: harmonics at least a few dB under the expected level, -18 dB. strong: up to 3 dB over it, -30 dB.
+   A note an octave above another at similar loudness can be dimmed by strong; light keeps most of those. */
+const HARM_OFF = [[12, 2], [19, 3], [24, 4], [28, 5], [31, 6], [34, 7], [36, 8]];
+function stripOvertones(col, mode) {
+  if (mode === 'off') return col;
+  const strong = mode === 'strong', slack = strong ? 3 : 0, cut = strong ? 30 : 18;
+  let mx = -Infinity; for (const v of col) if (v > mx) mx = v;
+  if (!(mx > -95)) return col;
+  const floor = mx - 55, out = Float32Array.from(col), over = new Uint8Array(col.length);
+  for (let i = 0; i < col.length; i++) {
+    const f0 = col[i];
+    if (over[i] || !(f0 > floor)) continue;
+    for (const [off, h] of HARM_OFF) {
+      const j = i + off; if (j >= col.length) break;
+      // a harmonic normally sits a few dB under its fundamental, more for higher harmonics
+      const expect = f0 - (strong ? 2 : 3) * Math.log2(h);
+      if (col[j] > floor && col[j] <= expect + slack) { out[j] = col[j] - cut; over[j] = 1; }
+    }
+  }
   return out;
 }
 function levelsFromDb(col) {
@@ -4971,6 +4999,8 @@ if (CKF && CKF.update) {
 $('steady').value = store.get('steady', 'steady');
 $('steady').onchange = e => { store.set('steady', e.target.value); applySteady(); };
 $('noteHold').value = store.get('noteHold', '200');
+$('ovtFilter').value = globalThis.CKF_OVT = store.get('ovtFilter', 'strong');
+$('ovtFilter').onchange = e => { globalThis.CKF_OVT = e.target.value; store.set('ovtFilter', e.target.value); };
 $('noteHold').onchange = e => store.set('noteHold', e.target.value);
 HLX.__eval = s => eval(s); // test hook: lets the test page read and set this script's state
 
