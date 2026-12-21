@@ -11,7 +11,9 @@
     "test": "node --test desktop/*.test.cjs",
     "dist:win": "electron-builder --win msi --x64",
     "dist:zip": "electron-builder --win zip --x64",
-    "smoke": "electron desktop/smoke.cjs"
+    "smoke": "electron desktop/smoke.cjs",
+    "manifest": "node scripts/manifest.cjs",
+    "release:win": "npm run dist:win && npm run manifest"
   },
   "devDependencies": {
     "electron": "42.11.16",

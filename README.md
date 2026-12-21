@@ -10,7 +10,8 @@ Windows desktop program around the Harmony Lens page (app/index.html, built by p
 - Updates (Settings, Updates): checks this repo's GitHub Releases at launch and daily, downloads the MSI, checks size and SHA-256 against manifest.json, and installs with a small helper (desktop/update-install.cjs) when nobody is listening or when the user presses Install. A private release list needs a read-only access token, saved with Windows DPAPI (safeStorage).
 - Per-user install (MSI, perMachine false), unsigned, same packaging as CKF Label Studio. No admin, services, drivers or startup entries.
 
-Build: `npm ci && npm test && npm run dist:win` on Windows (GitHub Actions workflow builds the MSI and manifest.json), or `npm run dist:zip` for the portable zip on Linux.
+Build on any Windows PC with Node 22 (for example Tim): `npm ci && npm run release:win` makes release/Consolidated-Keys-and-Frequencies-<version>-x64.msi and release/manifest.json. GitHub Actions runs the same command on every push to main. `npm run dist:zip` makes the portable zip on Linux.
+No tests run before a build or publish (Alex's rule, Dec 20). `npm test` and the smoke test are there to run by hand when wanted.
 Smoke test (Linux, needs xvfb and /tmp/ckfsmoke cert): `xvfb-run -a npx electron --no-sandbox desktop/smoke.cjs`.
 
 Publishing an update: bump "version" in package.json and push to main. The workflow builds the MSI and manifest.json and, the first time it sees a new version, publishes them as release `v<version>`.
