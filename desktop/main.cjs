@@ -6,10 +6,12 @@
 //  3. Spotify and the song databases answer the page even where their servers refuse browser pages (CORS).
 //  4. Night learning: muted system-audio capture, keeping the PC awake during the learning hours, opening Spotify.
 //  5. Updates from GitHub Releases, checked at launch and daily (see updater.cjs).
+//  6. Song exports (JSON + MIDI per song) to My Drive/CKF Exports, else Documents/CKF Exports.
 // It installs per user, needs no admin, adds no services, drivers or startup entries, and only reaches
 // the sites listed in API_HOSTS plus Spotify's sign-in pages.
 const path = require('node:path');
 const os = require('node:os');
+const fs = require('node:fs');
 const { app, BrowserWindow, session, desktopCapturer, shell, Menu, ipcMain, powerSaveBlocker, net, safeStorage } = require('electron');
 const policy = require('./policy.cjs');
 const updaterLib = require('./updater.cjs');
@@ -87,6 +89,13 @@ function start() {
 }
 
 // 4 and 5: what the page may ask of the program through window.ckf (preload.cjs). Only the main window's page.
+function exportDir() {
+  const home = os.homedir();
+  for (const d of ['My Drive', 'Google Drive/My Drive', 'Google Drive']) {
+    try { if (fs.statSync(path.join(home, d)).isDirectory()) return path.join(home, d, 'CKF Exports'); } catch {}
+  }
+  return path.join(app.getPath('documents'), 'CKF Exports');
+}
 function fromApp(e) { return !!(win && e.sender === win.webContents && policy.isAppPage(e.senderFrame && e.senderFrame.url)); }
 function wireBridge() {
   updater = updaterLib.create({ app, net, safeStorage, send: s => { if (win && !win.isDestroyed()) win.webContents.send('ckf:updateStatus', s); }, log: (...a) => console.warn(...a) });
@@ -107,6 +116,20 @@ function wireBridge() {
     if (on && awakeId == null) awakeId = powerSaveBlocker.start('prevent-app-suspension');
     if (!on && awakeId != null) { powerSaveBlocker.stop(awakeId); awakeId = null; }
     return awakeId != null;
+  });
+  // 6. Song exports for Claude: JSON (+ MIDI) per song into a synced Google Drive folder when there is one.
+  ipcMain.handle('ckf:exportInfo', e => fromApp(e) ? { dir: exportDir() } : null);
+  ipcMain.handle('ckf:openExports', e => { if (fromApp(e)) { const d = exportDir(); fs.mkdirSync(d, { recursive: true }); shell.openPath(d).catch(() => {}); } return true; });
+  ipcMain.handle('ckf:exportSong', async (e, doc) => {
+    if (!fromApp(e) || !doc || typeof doc.base !== 'string' || typeof doc.json !== 'string') return { ok: false, error: 'refused' };
+    if (doc.json.length > 8e6 || (doc.midi && doc.midi.length > 8e6)) return { ok: false, error: 'too large' };
+    try {
+      const dir = exportDir(), base = doc.base.replace(/[\\/:*?"<>|\x00-\x1f]+/g, ' ').replace(/^[. ]+|[. ]+$/g, '').slice(0, 120) || 'song';
+      await fs.promises.mkdir(dir, { recursive: true });
+      await fs.promises.writeFile(path.join(dir, base + '.json'), doc.json, 'utf8');
+      if (doc.midi) await fs.promises.writeFile(path.join(dir, base + '.mid'), Buffer.from(doc.midi, 'base64'));
+      return { ok: true, file: base };
+    } catch (err) { return { ok: false, error: String(err && err.message || err) }; }
   });
   ipcMain.handle('ckf:openSpotify', e => { if (fromApp(e)) shell.openExternal('spotify:').catch(() => {}); return true; });
   ipcMain.handle('ckf:update', (e, what) => {
