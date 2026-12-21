@@ -5,8 +5,7 @@
 name: Agent PR opener
 
 on:
-  push:
-    branches: ['claude/**', 'gemini/**']
+  workflow_dispatch:
 
 permissions: {}
 
